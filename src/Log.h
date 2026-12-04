@@ -77,8 +77,10 @@ std::wstring FilePath();
 /**
  * \brief Opens the log file for reading.
  *
- * Prefers LogViewPlus, which understands the tab separated columns; falls
- * back to Excel and finally to whatever is associated with \c .log.
+ * Prefers "LogViewer" (found on the PATH with \c where.exe, which reads the
+ * PATH afresh from the registry), then LogViewPlus, which understands the
+ * tab separated columns; falls back to Excel and finally to whatever is
+ * associated with \c .log.
  *
  * \param owner Owner window for any shell UI.
  * \return \c true when a program was started. \c false also when there is no
@@ -92,26 +94,6 @@ bool OpenLog(HWND owner);
  * \return \c true when Explorer was started.
  */
 bool OpenLogFolder(HWND owner);
-
-/// Outcome of \ref OpenLogHtml.
-enum class HtmlViewResult {
-    Started,        ///< The viewer is starting; the browser opens once it serves.
-    NoLogFile,      ///< There is no log file yet.
-    ScriptMissing,  ///< Debug-Log.cmd/.ps1 are not next to the executable.
-    Failed,         ///< ShellExecute refused.
-};
-
-/**
- * \brief Opens the interactive HTML view through Debug-Log.cmd/.ps1.
- *
- * Debug-Log.cmd is the intended entry point: it starts the PowerShell viewer
- * with \c -Serve and opens the browser once the URL is known. Without it the
- * script is started directly through PowerShell 7 or Windows PowerShell.
- * The post-build step copies both next to the executable.
- *
- * \param owner Owner window for any shell UI.
- */
-HtmlViewResult OpenLogHtml(HWND owner);
 
 /**
  * \brief Describes a foreign window for the detail column.
@@ -150,7 +132,7 @@ private:
  * widened when a line is actually written.
  */
 struct Writer {
-    const wchar_t* level;     ///< DEBUG, INFO, WARNING or ERROR - names log viewers and Debug-Log.ps1 recognise.
+    const wchar_t* level;     ///< DEBUG, INFO, WARNING or ERROR - names log viewers recognise.
     const char*    function;  ///< \c __FUNCTION__ of the call site.
     const char*    file;      ///< \c __FILE__ of the call site.
     int            line;      ///< \c __LINE__ of the call site.
