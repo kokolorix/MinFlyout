@@ -443,12 +443,11 @@ private:
      * \brief Opens the log file.
      *
      * Explains in a balloon why there is nothing to open when the file does
-     * not exist - logging off in the configuration or compiled out.
-     *
-     * \param html \c false opens the file itself (LogViewPlus, Excel or the
-     *        association), \c true the interactive view of Debug-Log.cmd.
+     * not exist - logging off in the configuration or compiled out. The
+     * viewer is chosen by \ref log::OpenLog (LogViewer on the PATH,
+     * LogViewPlus, Excel or the association).
      */
-    void OpenLogFile(bool html);
+    void OpenLogFile();
 
     /**
      * \brief Opens the flyout after the hover delay, for the button in \ref hit_.

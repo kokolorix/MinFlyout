@@ -35,7 +35,6 @@ constexpr UINT kMenuBackupConfig = 107;  ///< Menu command: copy the configurati
 constexpr UINT kMenuCompareConfig = 108; ///< Menu command: diff the share against this machine.
 constexpr UINT kMenuOpenLog = 109;   ///< Menu command: open the log file.
 constexpr UINT kMenuOpenLogFolder = 110; ///< Menu command: show the log file in Explorer.
-constexpr UINT kMenuOpenLogHtml = 111;   ///< Menu command: interactive HTML view of the log.
 constexpr UINT kMenuOpenFlyout = 112;    ///< Menu command: open the flyout for the active window.
 constexpr UINT kMenuAbout = 113;         ///< Menu command: About dialog.
 constexpr UINT kMenuExit = 104;      ///< Menu command: exit.
@@ -1050,7 +1049,7 @@ void AppController::OpenDiagnosisFile() {
     ::ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
 
-void AppController::OpenLogFile(bool html) {
+void AppController::OpenLogFile() {
     const std::wstring path = log::FilePath();
     const DWORD attributes = path.empty() ? INVALID_FILE_ATTRIBUTES
                                           : ::GetFileAttributesW(path.c_str());
@@ -1065,29 +1064,9 @@ void AppController::OpenLogFile(bool html) {
         return;
     }
 
-    if (!html) {
-        WRITE_DEBUG_LOG(L"Tray: open log", path);
-        if (!log::OpenLog(hwnd_)) {
-            ShowTrayBalloon(L"MinFlyout", L"The log file could not be opened.", true);
-        }
-        return;
-    }
-
-    WRITE_DEBUG_LOG(L"Tray: open log as HTML", path);
-    switch (log::OpenLogHtml(hwnd_)) {
-    case log::HtmlViewResult::Started:
-        break;
-    case log::HtmlViewResult::NoLogFile:  // deleted in the meantime
-        ShowTrayBalloon(L"MinFlyout", L"There is no log file.", false);
-        break;
-    case log::HtmlViewResult::ScriptMissing:
-        ShowTrayBalloon(L"Debug-Log.cmd not found",
-                        L"It belongs next to MinFlyout.exe; the post-build step copies it there.",
-                        true);
-        break;
-    case log::HtmlViewResult::Failed:
-        ShowTrayBalloon(L"MinFlyout", L"The HTML view could not be started.", true);
-        break;
+    WRITE_DEBUG_LOG(L"Tray: open log", path);
+    if (!log::OpenLog(hwnd_)) {
+        ShowTrayBalloon(L"MinFlyout", L"The log file could not be opened.", true);
     }
 }
 
@@ -1612,7 +1591,6 @@ void AppController::ShowTrayMenu() {
     ::AppendMenuW(menu, MF_STRING, kMenuOpenDiagnosis,
                   L"Open diagnosis file\t Ctrl+Alt+F12 writes it");
     ::AppendMenuW(menu, MF_STRING, kMenuOpenLog, L"Open log");
-    ::AppendMenuW(menu, MF_STRING, kMenuOpenLogHtml, L"Open log as HTML");
     ::AppendMenuW(menu, MF_STRING, kMenuOpenLogFolder, L"Open log folder");
     ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     ::AppendMenuW(menu, MF_STRING, kMenuAbout, L"About MinFlyout...");
@@ -1804,8 +1782,7 @@ LRESULT AppController::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         case kMenuOpenConfig:   ConfigStore::Instance().OpenInEditor(); return 0;
         case kMenuReloadConfig: ReloadConfig(); return 0;
         case kMenuOpenDiagnosis: OpenDiagnosisFile(); return 0;
-        case kMenuOpenLog:      OpenLogFile(false); return 0;
-        case kMenuOpenLogHtml:  OpenLogFile(true); return 0;
+        case kMenuOpenLog:      OpenLogFile(); return 0;
         case kMenuOpenLogFolder:
             if (!log::OpenLogFolder(hwnd_)) {
                 ShowTrayBalloon(L"MinFlyout", L"The log folder could not be opened.", true);

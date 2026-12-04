@@ -10,7 +10,9 @@
 
 #include <cwchar>
 #include <mutex>
+#include <string>
 #include <string_view>
+#include <utility>
 
 namespace mfly::log {
 namespace {
@@ -23,9 +25,8 @@ bool       g_fileLogging = false;///< File sink switched on.
 std::wstring g_filePath;         ///< Cached path of the log file.
 
 /**
- * First line of every log file. Debug-Log.ps1 reads the file with
- * ConvertFrom-Csv and finds the columns by these names (the ClipWatch
- * spelling); LogViewPlus and Excel show them as column titles.
+ * First line of every log file. The column names follow the ClipWatch
+ * spelling; LogViewer, LogViewPlus and Excel show them as column titles.
  */
 constexpr char kHeader[] =
     "Zeit\tThread\tLogLevel\tDuration(ms)\tMessage\tFunction\tLogSource\tDetail\r\n";
@@ -132,7 +133,7 @@ void AppendToFile(const std::wstring& line) {
                               utf8.data(), needed, nullptr, nullptr);
 
         // A BOM in a fresh file makes Notepad and Excel pick UTF-8 by themselves;
-        // the header names the columns for Debug-Log.ps1 and the viewers.
+        // the header names the columns for the viewers.
         if (::SetFilePointer(file, 0, nullptr, FILE_END) == 0) {
             DWORD written = 0;
             ::WriteFile(file, kBom, sizeof(kBom) - 1, &written, nullptr);
@@ -147,7 +148,7 @@ void AppendToFile(const std::wstring& line) {
 /**
  * \brief Moves a log file written before the header existed out of the way.
  *
- * Debug-Log.ps1 takes the first line as column names, so a file without the
+ * The viewers take the first line as column names, so a file without the
  * header would lose its first entry and show every column wrongly. It is
  * renamed to ".1" like a rotated file and stays available there.
  *
@@ -371,20 +372,134 @@ std::wstring FindLogViewPlus() {
     return std::wstring();
 }
 
-/// \return Folder of the running executable, or empty.
-std::wstring ExecutableFolder() {
-    std::wstring path(MAX_PATH, L'\0');
-    for (;;) {
-        const DWORD length = ::GetModuleFileNameW(nullptr, path.data(),
-                                                  static_cast<DWORD>(path.size()));
-        if (length == 0) return std::wstring();
-        if (length < path.size()) {
-            path.resize(length);
-            break;
-        }
-        path.resize(path.size() * 2);  // truncated: long path
+/**
+ * \brief Environment block for a child process with the PATH read afresh.
+ *
+ * A process keeps the PATH it was started with (under the debugger that is
+ * the one of Visual Studio), so directories added to the machine or user
+ * PATH since then would be missing. They are appended from the registry.
+ */
+std::wstring FreshEnvironment() {
+    std::wstring path;
+    if (const DWORD size = ::GetEnvironmentVariableW(L"PATH", nullptr, 0); size > 0) {
+        path.resize(size);
+        path.resize(::GetEnvironmentVariableW(L"PATH", path.data(), size));
     }
-    return ParentFolder(path);
+
+    const std::pair<HKEY, const wchar_t*> sources[] = {
+        {HKEY_LOCAL_MACHINE, LR"(SYSTEM\CurrentControlSet\Control\Session Manager\Environment)"},
+        {HKEY_CURRENT_USER,  L"Environment"},
+    };
+    for (const auto& [root, key] : sources) {
+        // RegGetValue expands REG_EXPAND_SZ and checks the type afterwards, so
+        // RRF_RT_REG_SZ admits both. RRF_RT_REG_EXPAND_SZ without RRF_NOEXPAND
+        // would fail with ERROR_INVALID_PARAMETER.
+        constexpr DWORD kTypes = RRF_RT_REG_SZ;
+        DWORD bytes = 0;
+        if (::RegGetValueW(root, key, L"Path", kTypes, nullptr, nullptr, &bytes) != ERROR_SUCCESS) {
+            continue;
+        }
+        std::wstring value(bytes / sizeof(wchar_t), L'\0');
+        if (::RegGetValueW(root, key, L"Path", kTypes, nullptr, value.data(), &bytes) != ERROR_SUCCESS) {
+            continue;
+        }
+        value.resize(std::wcslen(value.c_str()));
+        if (value.empty()) continue;
+        if (!path.empty() && path.back() != L';') path += L';';
+        path += value;
+    }
+
+    std::wstring block;
+    if (wchar_t* variables = ::GetEnvironmentStringsW(); variables != nullptr) {
+        for (const wchar_t* entry = variables; *entry != L'\0'; entry += std::wcslen(entry) + 1) {
+            if (::_wcsnicmp(entry, L"PATH=", 5) != 0) {
+                block += entry;
+                block += L'\0';
+            }
+        }
+        ::FreeEnvironmentStringsW(variables);
+    }
+    block += L"PATH=" + path;
+    block += L'\0';
+    block += L'\0';
+    return block;
+}
+
+/**
+ * \brief Looks a program up on the PATH with \c where.exe.
+ *
+ * \c where also honours \c PATHEXT, so \c LogViewer finds \c LogViewer.exe,
+ * \c .cmd or \c .bat alike.
+ *
+ * \param name Program name, without extension.
+ * \return The first hit, or empty when nothing was found.
+ */
+std::wstring FindWithWhere(const wchar_t* name) {
+    SECURITY_ATTRIBUTES inheritable = {sizeof(inheritable), nullptr, TRUE};
+    HANDLE read = nullptr;
+    HANDLE write = nullptr;
+    if (!::CreatePipe(&read, &write, &inheritable, 0)) return std::wstring();
+    ::SetHandleInformation(read, HANDLE_FLAG_INHERIT, 0);
+
+    // A GUI process may have no usable stdin, so give "where" an empty one.
+    HANDLE input = ::CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                 &inheritable, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+
+    wchar_t systemDirectory[MAX_PATH] = {};
+    const UINT length = ::GetSystemDirectoryW(systemDirectory,
+                                             static_cast<UINT>(ARRAYSIZE(systemDirectory)));
+    std::wstring commandLine = L"\"";
+    if (length > 0 && length < ARRAYSIZE(systemDirectory)) {
+        commandLine += std::wstring(systemDirectory) + L"\\";
+    }
+    commandLine += L"where.exe\" ";
+    commandLine += name;
+
+    STARTUPINFOW startup = {};
+    startup.cb = sizeof(startup);
+    startup.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    startup.wShowWindow = SW_HIDE;
+    startup.hStdInput = (input != INVALID_HANDLE_VALUE) ? input : nullptr;
+    startup.hStdOutput = write;
+    startup.hStdError = write;
+
+    std::wstring environment = FreshEnvironment();
+    PROCESS_INFORMATION process = {};
+    const BOOL started = ::CreateProcessW(nullptr, commandLine.data(), nullptr, nullptr, TRUE,
+                                          CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                                          environment.data(), nullptr, &startup, &process);
+    ::CloseHandle(write);  // otherwise ReadFile never ends
+    if (input != INVALID_HANDLE_VALUE) ::CloseHandle(input);
+    if (!started) {
+        ::CloseHandle(read);
+        return std::wstring();
+    }
+
+    std::string output;
+    char buffer[512];
+    DWORD count = 0;
+    while (::ReadFile(read, buffer, static_cast<DWORD>(sizeof(buffer)), &count, nullptr) && count > 0) {
+        output.append(buffer, count);
+    }
+    ::WaitForSingleObject(process.hProcess, 5000);
+    DWORD exitCode = 1;
+    ::GetExitCodeProcess(process.hProcess, &exitCode);
+    ::CloseHandle(process.hProcess);
+    ::CloseHandle(process.hThread);
+    ::CloseHandle(read);
+
+    if (const size_t end = output.find_first_of("\r\n"); end != std::string::npos) {
+        output.resize(end);  // first hit only
+    }
+    if (exitCode != 0 || output.empty()) return std::wstring();
+
+    const int wide = ::MultiByteToWideChar(CP_OEMCP, 0, output.data(),
+                                           static_cast<int>(output.size()), nullptr, 0);
+    if (wide <= 0) return std::wstring();
+    std::wstring path(static_cast<size_t>(wide), L'\0');
+    ::MultiByteToWideChar(CP_OEMCP, 0, output.data(), static_cast<int>(output.size()),
+                          path.data(), wide);
+    return IsFile(path) ? path : std::wstring();
 }
 
 /// Starts \p application with \p arguments; \return \c true on success.
@@ -405,6 +520,9 @@ bool OpenLog(HWND owner) {
 
     const std::wstring folder = ParentFolder(path);
 
+    if (const std::wstring viewer = FindWithWhere(L"LogViewer"); !viewer.empty()) {
+        return Launch(owner, viewer, Quote(path), folder);
+    }
     if (const std::wstring viewer = FindLogViewPlus(); !viewer.empty()) {
         return Launch(owner, viewer, Quote(path), folder);
     }
@@ -413,33 +531,6 @@ bool OpenLog(HWND owner) {
     }
     // Neither is installed: hand the file to whatever is associated with it.
     return Launch(owner, path, std::wstring(), folder);
-}
-
-HtmlViewResult OpenLogHtml(HWND owner) {
-    const std::wstring path = FilePath();
-    if (!IsFile(path)) return HtmlViewResult::NoLogFile;
-
-    const std::wstring folder = ExecutableFolder();
-    if (folder.empty()) return HtmlViewResult::ScriptMissing;
-
-    const std::wstring command = folder + L"\\Debug-Log.cmd";
-    if (IsFile(command)) {
-        return Launch(owner, command, Quote(path), folder) ? HtmlViewResult::Started
-                                                           : HtmlViewResult::Failed;
-    }
-
-    // Fall back to the script itself, through PowerShell 7 or Windows PowerShell.
-    // Without the .cmd nobody opens the browser; the script prints the URL.
-    const std::wstring script = folder + L"\\Debug-Log.ps1";
-    if (!IsFile(script)) return HtmlViewResult::ScriptMissing;
-
-    std::wstring shell = FindInstalledProgram(L"pwsh.exe");
-    if (shell.empty()) shell = L"powershell.exe";
-
-    const std::wstring arguments = L"-NoProfile -ExecutionPolicy Bypass -File " +
-                                   Quote(script) + L" -Serve " + Quote(path);
-    return Launch(owner, shell, arguments, folder) ? HtmlViewResult::Started
-                                                   : HtmlViewResult::Failed;
 }
 
 bool OpenLogFolder(HWND owner) {

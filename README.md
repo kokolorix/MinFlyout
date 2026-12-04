@@ -670,12 +670,12 @@ Zeit                     Thread  LogLevel  Duration(ms)  Message              Fu
   `"logToFile": true` in the configuration additionally writes
   `%APPDATA%\MinFlyout\minflyout.log`, UTF-8 with BOM, rotated to `.log.1` at 1 MB.
   A file from before the header row existed is moved to `.log.1` when logging starts.
-* The tray menu opens the log: *Open log* (LogViewPlus, else Excel, else the `.log`
-  association), *Open log as HTML* and *Open log folder* (Explorer, file selected).
-* *Open log as HTML* runs `Debug-Log.cmd` next to the EXE, the viewer shared with ClipWatch
-  (`tools/Debug-Log.cmd`, `tools/Debug-Log.ps1`; the post-build step copies them). It reads
-  the columns by the header names, which is why they use the ClipWatch spelling, and
-  counts levels by `WARNING`, not `WARN`.
+* The tray menu opens the log: *Open log* and *Open log folder* (Explorer, file selected).
+* *Open log* picks the viewer as ClipWatch does: a `LogViewer` found on the PATH
+  (`where LogViewer`, with the machine and user PATH read afresh from the registry, so a
+  viewer added after MinFlyout started is found too), else LogViewPlus, else Excel, else
+  the `.log` association. The column names follow the ClipWatch spelling and the levels
+  are `DEBUG`, `INFO`, `WARNING`, `ERROR`, so both programs' logs read the same.
 * `mfly::log::Stopwatch` feeds the duration column from the performance counter;
   `mfly::log::Describe(hwnd)` renders a foreign window as `'title' [class] pid N`.
 * Nothing is logged from the hook callbacks or from the pre-test that runs on every throttled
@@ -719,11 +719,9 @@ overload — for the *Testing* tab, so the parser can be checked without running
   geometry, run immediately after building; a failing test breaks the build) and
   `docs` (generates the Doxygen documentation; deliberately not part of the default build).
 * Platforms: `x64` and `ARM64`, each Debug/Release.
-* Output: `build\<platform>\<configuration>\minflyout.exe`, with `Debug-Log.cmd`/`.ps1`
-  next to it.
+* Output: `build\<platform>\<configuration>\minflyout.exe`.
 * Release deploys to `P:\Sachen\SW\Tools\MinFlyout\<platform>` when that folder exists
-  (pCloud): a running MinFlyout is ended first, then the EXE and the log viewer scripts
-  are copied there.
+  (pCloud): a running MinFlyout is ended first, then the EXE is copied there.
 * Release links the **static CRT** (`/MT`), so the EXE runs without the VC redist.
 * Shared settings live in `MinFlyout.props` – change them there, not in the individual
   projects. `/utf-8` is not optional: the sources contain UTF-8 literals.
