@@ -75,7 +75,9 @@ target_link_libraries(minflyout PRIVATE user32 gdi32 shell32 advapi32 ole32 uuid
 add_dependencies(minflyout version)
 
 if(MSVC)
-    target_compile_options(minflyout PRIVATE /W4 /permissive- /utf-8)
+    # /FC: __FILE__ is the full path, which the log's LogSource column needs so
+    # that LogViewer can open the source file.
+    target_compile_options(minflyout PRIVATE /W4 /permissive- /utf-8 /FC)
     # With MSVC the manifest tool binds in the manifest.
     target_sources(minflyout PRIVATE res/minflyout.manifest)
 else()

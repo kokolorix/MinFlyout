@@ -129,18 +129,23 @@ std::string ToUtf8(std::wstring_view text) {
 }
 
 /**
- * \brief Reduces a source path to its file name.
+ * \brief The source path for the LogSource column, as \c __FILE__ gives it.
  *
- * \c __FILE__ is an absolute path under MSVC; the full path would push the
- * interesting columns off screen.
+ * Kept in full - LogViewer opens the source file from this column, which
+ * needs the absolute path. MSVC is told to produce one with \c /FC
+ * (MinFlyout.props, CMakeLists.txt); CMake hands MinGW absolute paths anyway.
+ * Forward slashes are turned into backslashes so the column reads like a
+ * Windows path whichever compiler built the binary.
  *
  * \param path Path from \c __FILE__.
- * \return The file name without directories.
+ * \return The full path.
  */
-std::wstring BaseName(const char* path) {
+std::wstring SourcePath(const char* path) {
     std::wstring full = Widen(path);
-    const size_t slash = full.find_last_of(L"\\/");
-    return (slash == std::wstring::npos) ? full : full.substr(slash + 1);
+    for (wchar_t& c : full) {
+        if (c == L'/') c = L'\\';
+    }
+    return full;
 }
 
 /// \return Local time as "yyyy-MM-dd HH:mm:ss.fff".
@@ -919,7 +924,7 @@ std::wstring Compose(const Writer& w, std::wstring_view duration,
                      std::wstring_view msg, std::wstring_view detail) {
     return dformat(L"{}\t{}\t{}\t{}\t{}\t{}\t{}({})\t{}",
                    Timestamp(), ::GetCurrentThreadId(), w.level, duration, msg,
-                   Widen(w.function), BaseName(w.file), w.line, detail);
+                   Widen(w.function), SourcePath(w.file), w.line, detail);
 }
 
 }  // namespace

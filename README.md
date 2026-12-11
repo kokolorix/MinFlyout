@@ -660,7 +660,7 @@ the file starts with a header row naming the columns:
 
 ```
 Zeit                     Thread  LogLevel  Duration(ms)  Message              Function            LogSource           Detail  Callstack
-2026-08-19 22:14:07.913  9284    DEBUG  3         Minimize button detected 46x32  mfly::AppController::HandleMouseMove  AppController.cpp(193)  'Untitled - Notepad' [Notepad] pid 5312  "1  # minflyout.exe  mfly::AppController::HandleMouseMove  C:\...\AppController.cpp(193)␍2  # ..."
+2026-08-19 22:14:07.913  9284    DEBUG  3         Minimize button detected 46x32  mfly::AppController::HandleMouseMove  C:\Projects\MinFlyout\src\AppController.cpp(193)  'Untitled - Notepad' [Notepad] pid 5312  "1  # minflyout.exe  mfly::AppController::HandleMouseMove  C:\...\AppController.cpp(193)␍2  # ..."
 ```
 
 * Compiled in when `_DEBUG` or `_RELEASE_WITH_DEBUG_LOG` is defined; otherwise the macros
@@ -701,7 +701,7 @@ Parser `DsvParser`, file name pattern `minflyout.log`, *Is RegEx* off, and these
 arguments — the separators are real tab characters:
 
 ```
-%d{yyyy-MM-dd HH:mm:ss.fff}	%t	%p	%s{Duration}	%m	%c	%s{Source}	%S{Detail}	%S{Callstack}
+%d{yyyy-MM-dd HH:mm:ss.fff}	%t	%p	%s{Duration}	%m	%c	%S{Source}	%S{Detail}	%S{Callstack}
 ```
 
 LogViewPlus derives the delimiter from the pattern itself: the first non-space character that
@@ -715,7 +715,7 @@ is not part of a specifier — here the tab. The nine columns map like this:
 | 4 | duration in ms, or `-` | `%s{Duration}` | own column, sortable |
 | 5 | message | `%m` | may contain spaces |
 | 6 | function | `%c` | mapped to the logger column, so filtering by origin works |
-| 7 | `AppController.cpp(193)` | `%s{Source}` | no spaces, own column |
+| 7 | `C:\Projects\MinFlyout\src\AppController.cpp(193)` | `%S{Source}` | full path, so LogViewer can open the file; may contain spaces |
 | 8 | detail, or `-` | `%S{Detail}` | window titles contain spaces |
 | 9 | call stack in quotes, frames separated by CR | `%S{Callstack}` | LogViewer shows it as a stack; elsewhere it is one long field |
 

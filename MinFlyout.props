@@ -26,6 +26,9 @@
       <SDLCheck>true</SDLCheck>
       <!-- /utf-8 is mandatory: the sources contain UTF-8 literals (e.g. the check mark). -->
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <!-- /FC: __FILE__ is the full path; the log's LogSource column needs it so
+           LogViewer can open the source file. -->
+      <UseFullPaths>true</UseFullPaths>
       <PreprocessorDefinitions>UNICODE;_UNICODE;WIN32_LEAN_AND_MEAN;NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalIncludeDirectories>$(MinFlyoutRoot)src;$(MinFlyoutRoot)res;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>

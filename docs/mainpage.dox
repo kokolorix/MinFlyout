@@ -398,7 +398,7 @@
  * and these parser arguments - the separators are real tab characters:
  *
  * ```
- * %d{yyyy-MM-dd HH:mm:ss.fff}	%t	%p	%s{Duration}	%m	%c	%s{Source}	%S{Detail}	%S{Callstack}
+ * %d{yyyy-MM-dd HH:mm:ss.fff}	%t	%p	%s{Duration}	%m	%c	%S{Source}	%S{Detail}	%S{Callstack}
  * ```
  *
  * LogViewPlus derives the delimiter from the pattern itself: the first
@@ -413,7 +413,7 @@
  * | 4 | duration in ms, or `-` | <code>\%s{Duration}</code> | own column, sortable |
  * | 5 | message | <code>\%m</code> | may contain spaces |
  * | 6 | function | <code>\%c</code> | mapped to the logger column, so filtering by origin works |
- * | 7 | `AppController.cpp(193)` | <code>\%s{Source}</code> | no spaces, own column |
+ * | 7 | `C:\\Projects\\MinFlyout\\src\\AppController.cpp(193)` | <code>\%S{Source}</code> | full path, so LogViewer can open the file |
  * | 8 | detail, or `-` | <code>\%S{Detail}</code> | window titles contain spaces |
  * | 9 | call stack in quotes, frames separated by CR | <code>\%S{Callstack}</code> | LogViewer shows it as a stack |
  *
