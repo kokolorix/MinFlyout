@@ -2,37 +2,96 @@
  * \file Log.cpp
  * \ingroup app
  * \brief Sinks of the debug log: debugger output and optional log file.
+ *
+ * The debugger output is written on the calling thread, so it stays in order
+ * with whatever else the debugger shows. The file is written by one
+ * background thread: a log statement only captures its call stack and appends
+ * the finished line to a queue. Resolving the call stack (dbghelp), the UTF-8
+ * conversion and the disk I/O all happen on the writer thread, so neither the
+ * UI thread nor the hook thread ever waits for the file system - the hook
+ * thread in particular must answer the low-level mouse hook quickly.
+ *
+ * The approach and the format of the call stack column follow ClipWatch.
  */
 #include "Log.h"
 
+#include <dbghelp.h>
 #include <shellapi.h>
 #include <shlobj.h>
 
+#include <array>
+#include <atomic>
+#include <condition_variable>
 #include <cwchar>
+#include <deque>
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
+
+#if defined(_MSC_VER)
+#pragma comment(lib, "dbghelp.lib")
+/// Keeps a function out of its callers, so the frames to skip stay countable.
+#define MFLY_NOINLINE __declspec(noinline)
+#else
+#define MFLY_NOINLINE __attribute__((noinline))
+#endif
 
 namespace mfly::log {
 namespace {
 
-/// Rotate the log file once it grows past this size.
-constexpr LONGLONG kMaxFileBytes = 1LL << 20;  // 1 MiB
+/// Rotate the log file once it grows past this size. The call stacks make the
+/// lines several times longer than before, hence more than the former 1 MiB.
+constexpr LONGLONG kMaxFileBytes = 8LL << 20;  // 8 MiB
 
-std::mutex g_mutex;              ///< Serializes writers from UI and hook thread.
-bool       g_fileLogging = false;///< File sink switched on.
-std::wstring g_filePath;         ///< Cached path of the log file.
+/// Number of stack frames captured per entry.
+constexpr USHORT kMaxFrames = 24;
+
+/// Upper bound of queued entries; beyond it new entries are dropped (and counted).
+constexpr size_t kMaxQueuedRecords = 20000;
 
 /**
  * First line of every log file. The column names follow the ClipWatch
  * spelling; LogViewer, LogViewPlus and Excel show them as column titles.
  */
 constexpr char kHeader[] =
-    "Zeit\tThread\tLogLevel\tDuration(ms)\tMessage\tFunction\tLogSource\tDetail\r\n";
+    "Zeit\tThread\tLogLevel\tDuration(ms)\tMessage\tFunction\tLogSource\tDetail\tCallstack\r\n";
 
 /// UTF-8 byte order mark.
 constexpr char kBom[] = "\xEF\xBB\xBF";
+
+/// One queued log entry: the finished columns plus the raw call stack.
+struct Record {
+    std::wstring                  line;        ///< Eight columns, without the call stack.
+    std::array<void*, kMaxFrames> frames{};    ///< Return addresses, innermost first.
+    USHORT                        frameCount = 0;
+};
+
+/// Everything shared between the logging threads and the writer.
+struct State {
+    std::mutex              mutex;          ///< Guards everything below except \c fileLogging.
+    std::condition_variable wake;           ///< Signals the writer: queue filled or stop requested.
+    std::deque<Record>      queue;          ///< Lines waiting for the writer.
+    std::thread             writer;         ///< The background writer, joinable while it runs.
+    bool                    running = false;///< Writer accepts records.
+    size_t                  dropped = 0;    ///< Records lost to a full queue since the last batch.
+    std::wstring            filePath;       ///< Cached path of the log file.
+    std::atomic<bool>       fileLogging{false};  ///< Fast check for the callers.
+};
+
+/**
+ * \brief The logger state, intentionally never destroyed.
+ *
+ * Log statements can still run while static objects are torn down at the end
+ * of the process. A destroyed mutex - or a destroyed, still joinable
+ * \c std::thread, which calls \c std::terminate - would turn such a late entry
+ * into a crash, so the state is leaked on purpose (as in ClipWatch).
+ */
+State& GetState() {
+    static State* state = new State();
+    return *state;
+}
 
 /**
  * \brief Widens a narrow literal (\c __FILE__, \c __FUNCTION__).
@@ -47,6 +106,25 @@ std::wstring Widen(const char* text) {
 
     std::wstring out(static_cast<size_t>(needed - 1), L'\0');
     ::MultiByteToWideChar(CP_UTF8, 0, text, -1, out.data(), needed);
+    return out;
+}
+
+/**
+ * \brief Converts wide text to UTF-8, which is what the file holds.
+ * \param text Text to convert.
+ * \return The UTF-8 bytes.
+ */
+std::string ToUtf8(std::wstring_view text) {
+    if (text.empty()) return std::string();
+
+    const int needed = ::WideCharToMultiByte(CP_UTF8, 0, text.data(),
+                                             static_cast<int>(text.size()),
+                                             nullptr, 0, nullptr, nullptr);
+    if (needed <= 0) return std::string();
+
+    std::string out(static_cast<size_t>(needed), '\0');
+    ::WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+                          out.data(), needed, nullptr, nullptr);
     return out;
 }
 
@@ -93,84 +171,36 @@ std::wstring ResolveFilePath() {
 }
 
 /**
- * \brief Renames the current log to ".1" once it is too large.
- * \param path Path of the log file.
- */
-void RotateIfNeeded(const std::wstring& path) {
-    WIN32_FILE_ATTRIBUTE_DATA info{};
-    if (!::GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &info)) return;
-
-    LARGE_INTEGER size{};
-    size.HighPart = static_cast<LONG>(info.nFileSizeHigh);
-    size.LowPart = info.nFileSizeLow;
-    if (size.QuadPart < kMaxFileBytes) return;
-
-    const std::wstring previous = path + L".1";
-    ::DeleteFileW(previous.c_str());
-    ::MoveFileW(path.c_str(), previous.c_str());
-}
-
-/**
- * \brief Appends one line to the log file as UTF-8.
- * \param line Line without a trailing newline.
- */
-void AppendToFile(const std::wstring& line) {
-    if (g_filePath.empty()) return;
-    RotateIfNeeded(g_filePath);
-
-    HANDLE file = ::CreateFileW(g_filePath.c_str(), FILE_APPEND_DATA,
-                                FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                                OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return;
-
-    const std::wstring wide = line + L"\r\n";
-    const int needed = ::WideCharToMultiByte(CP_UTF8, 0, wide.c_str(),
-                                             static_cast<int>(wide.size()),
-                                             nullptr, 0, nullptr, nullptr);
-    if (needed > 0) {
-        std::string utf8(static_cast<size_t>(needed), '\0');
-        ::WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()),
-                              utf8.data(), needed, nullptr, nullptr);
-
-        // A BOM in a fresh file makes Notepad and Excel pick UTF-8 by themselves;
-        // the header names the columns for the viewers.
-        if (::SetFilePointer(file, 0, nullptr, FILE_END) == 0) {
-            DWORD written = 0;
-            ::WriteFile(file, kBom, sizeof(kBom) - 1, &written, nullptr);
-            ::WriteFile(file, kHeader, sizeof(kHeader) - 1, &written, nullptr);
-        }
-        DWORD written = 0;
-        ::WriteFile(file, utf8.data(), static_cast<DWORD>(utf8.size()), &written, nullptr);
-    }
-    ::CloseHandle(file);
-}
-
-/**
- * \brief Moves a log file written before the header existed out of the way.
+ * \brief Moves a log file with a different header out of the way.
  *
- * The viewers take the first line as column names, so a file without the
- * header would lose its first entry and show every column wrongly. It is
- * renamed to ".1" like a rotated file and stays available there.
+ * The viewers take the first line as column names. A file written before the
+ * header existed, or with the eight columns before the call stack was added,
+ * would show the new lines under the wrong titles. It is renamed to ".1" like
+ * a rotated file and stays available there.
+ *
+ * Runs before the writer thread starts, so nothing else touches the file.
  *
  * \param path Path of the log file.
  */
-void RetireFileWithoutHeader(const std::wstring& path) {
+void RetireFileWithOtherHeader(const std::wstring& path) {
     HANDLE file = ::CreateFileW(path.c_str(), GENERIC_READ,
                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                 nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) return;  // no file yet
 
-    char start[sizeof(kBom) - 1 + 5] = {};  // BOM + "Zeit\t"
+    constexpr size_t kBomSize = sizeof(kBom) - 1;
+    constexpr size_t kHeaderSize = sizeof(kHeader) - 1;
+    char start[kBomSize + kHeaderSize] = {};
     DWORD read = 0;
     const BOOL ok = ::ReadFile(file, start, sizeof(start), &read, nullptr);
     ::CloseHandle(file);
-    if (!ok || read == 0) return;  // empty: the next write adds the header
+    if (!ok || read == 0) return;  // empty: the writer adds the header
 
-    const std::string_view expected = std::string_view(kBom, sizeof(kBom) - 1);
     const std::string_view actual(start, read);
+    const std::string_view expected = std::string_view(kBom, kBomSize);
     if (actual.size() == sizeof(start) &&
-        actual.substr(0, expected.size()) == expected &&
-        actual.substr(expected.size()) == std::string_view(kHeader, 5)) {
+        actual.substr(0, kBomSize) == expected &&
+        actual.substr(kBomSize) == std::string_view(kHeader, kHeaderSize)) {
         return;
     }
 
@@ -179,27 +209,316 @@ void RetireFileWithoutHeader(const std::wstring& path) {
     ::MoveFileW(path.c_str(), previous.c_str());
 }
 
-}  // namespace
+// ---------------------------------------------------------------------------
+// Call stack
+// ---------------------------------------------------------------------------
 
-void writeDebugLog(const std::wstring& line) {
+/**
+ * \brief Turns captured addresses into "N  # Module  Symbol  File(Line)".
+ *
+ * The same layout as ClipWatch, which is what LogViewer splits into module,
+ * function and source location. Frames are separated by a bare carriage
+ * return; the caller puts the whole field in quotes, so the CR does not end
+ * the record. dbghelp is not thread safe, so this runs on the writer thread
+ * only (MinFlyout uses dbghelp nowhere else).
+ *
+ * \param record Entry with the captured frames.
+ * \return The call stack column, without quotes; empty when there are no frames.
+ */
+std::wstring ResolveStack(const Record& record) {
+    const HANDLE process = ::GetCurrentProcess();
+    std::wstring result;
+
+    // SYMBOL_INFOW needs room for the name behind the structure.
+    alignas(SYMBOL_INFOW) std::array<unsigned char,
+        sizeof(SYMBOL_INFOW) + MAX_SYM_NAME * sizeof(wchar_t)> symbolBuffer{};
+    auto* symbol = reinterpret_cast<SYMBOL_INFOW*>(symbolBuffer.data());
+
+    for (USHORT i = 0; i < record.frameCount; ++i) {
+        if (record.frames[i] == nullptr) break;  // end of the usable part of the stack
+        const DWORD64 address = reinterpret_cast<DWORD64>(record.frames[i]);
+
+        std::wstring module = L"?";
+        IMAGEHLP_MODULEW64 moduleInfo{};
+        moduleInfo.SizeOfStruct = sizeof(moduleInfo);
+        if (::SymGetModuleInfoW64(process, address, &moduleInfo)) {
+            const std::wstring image = moduleInfo.LoadedImageName;
+            const size_t slash = image.find_last_of(L"\\/");
+            module = image.empty() ? std::wstring(moduleInfo.ModuleName)
+                                   : image.substr(slash == std::wstring::npos ? 0 : slash + 1);
+        }
+
+        symbol->SizeOfStruct = sizeof(SYMBOL_INFOW);
+        symbol->MaxNameLen = MAX_SYM_NAME;
+
+        std::wstring name;
+        DWORD64 displacement = 0;
+        if (::SymFromAddrW(process, address, &displacement, symbol)) {
+            name = symbol->Name;
+        } else {
+            name = dformat(L"0x{:X}", static_cast<unsigned long long>(address));
+        }
+
+        std::wstring location;
+        IMAGEHLP_LINEW64 lineInfo{};
+        lineInfo.SizeOfStruct = sizeof(lineInfo);
+        DWORD lineDisplacement = 0;
+        if (::SymGetLineFromAddrW64(process, address, &lineDisplacement, &lineInfo) &&
+            lineInfo.FileName != nullptr) {
+            location = dformat(L"  {}({})", lineInfo.FileName, lineInfo.LineNumber);
+        }
+
+        if (!result.empty()) result.push_back(L'\r');
+        result += dformat(L"{}  # {}  {}{}", i + 1, module, name, location);
+    }
+
+    // A quote in a symbol would end the quoted field early; double it.
+    for (size_t pos = result.find(L'"'); pos != std::wstring::npos;
+         pos = result.find(L'"', pos + 2)) {
+        result.insert(pos, 1, L'"');
+    }
+    return result;
+}
+
+// ---------------------------------------------------------------------------
+// Writer thread
+// ---------------------------------------------------------------------------
+
+/**
+ * \brief The open log file, owned by the writer thread alone.
+ *
+ * Stays open between batches. FILE_SHARE_DELETE lets a viewer that tails the
+ * file keep running while the file is rotated.
+ */
+class LogFile {
+public:
+    explicit LogFile(std::wstring path) : path_(std::move(path)) {}
+    ~LogFile() { Close(); }
+
+    LogFile(const LogFile&) = delete;
+    LogFile& operator=(const LogFile&) = delete;
+
+    /**
+     * \brief Appends a batch of UTF-8 lines in one write.
+     *
+     * Rotates first when the file has grown too large, and starts a fresh
+     * file with BOM and header. A failed open is retried with the next batch.
+     */
+    void Append(const std::string& bytes) {
+        if (bytes.empty()) return;
+        if (file_ != INVALID_HANDLE_VALUE && Size() >= kMaxFileBytes) {
+            Close();
+            const std::wstring previous = path_ + L".1";
+            ::DeleteFileW(previous.c_str());
+            ::MoveFileW(path_.c_str(), previous.c_str());
+        }
+        if (file_ == INVALID_HANDLE_VALUE && !Open()) return;
+        Write(bytes.data(), bytes.size());
+    }
+
+    /// Closes the handle; the next \ref Append opens the file again.
+    void Close() {
+        if (file_ != INVALID_HANDLE_VALUE) ::CloseHandle(file_);
+        file_ = INVALID_HANDLE_VALUE;
+    }
+
+private:
+    /// Opens for appending; a fresh (empty) file gets BOM and header.
+    bool Open() {
+        // FILE_APPEND_DATA without FILE_WRITE_DATA: every write goes to the end.
+        file_ = ::CreateFileW(path_.c_str(), FILE_APPEND_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                              OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file_ == INVALID_HANDLE_VALUE) return false;
+
+        // A BOM in a fresh file makes Notepad and Excel pick UTF-8 by themselves;
+        // the header names the columns for the viewers.
+        if (Size() == 0) {
+            Write(kBom, sizeof(kBom) - 1);
+            Write(kHeader, sizeof(kHeader) - 1);
+        }
+        return true;
+    }
+
+    /// \return Current size of the open file, 0 on failure.
+    LONGLONG Size() const {
+        LARGE_INTEGER size{};
+        return ::GetFileSizeEx(file_, &size) ? size.QuadPart : 0;
+    }
+
+    /// Writes all of \p data, in chunks a single WriteFile accepts.
+    void Write(const char* data, size_t size) {
+        while (size > 0) {
+            const DWORD chunk = static_cast<DWORD>(size < (1u << 30) ? size : (1u << 30));
+            DWORD written = 0;
+            if (!::WriteFile(file_, data, chunk, &written, nullptr) || written == 0) return;
+            data += written;
+            size -= written;
+        }
+    }
+
+    std::wstring path_;                         ///< Full path of the log file.
+    HANDLE       file_ = INVALID_HANDLE_VALUE;  ///< Open handle, or invalid.
+};
+
+/**
+ * \brief Body of the background writer thread.
+ *
+ * Takes the whole queue at once, formats it into one UTF-8 block and writes
+ * that in a single call. Leaves only when stopping was requested \e and the
+ * queue is empty, so \ref Shutdown and \ref SetFileLogging (off) flush
+ * everything that was logged before.
+ *
+ * \param path Path of the log file.
+ */
+void WriterThread(std::wstring path) {
+    State& state = GetState();
+
+    using SetThreadDescriptionFn = HRESULT(WINAPI*)(HANDLE, PCWSTR);
+    static const auto setDescription = reinterpret_cast<SetThreadDescriptionFn>(
+        reinterpret_cast<void*>(::GetProcAddress(::GetModuleHandleW(L"kernel32.dll"),
+                                                 "SetThreadDescription")));
+    if (setDescription) setDescription(::GetCurrentThread(), L"MinFlyout log writer");
+
+    ::SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_LINES);
+    const bool symbols = ::SymInitializeW(::GetCurrentProcess(), nullptr, TRUE) != FALSE;
+
+    LogFile file(std::move(path));
+    std::deque<Record> batch;
+    std::string bytes;
+
+    for (;;) {
+        size_t dropped = 0;
+        {
+            std::unique_lock<std::mutex> lock(state.mutex);
+            state.wake.wait(lock, [&state] { return !state.queue.empty() || !state.running; });
+            if (state.queue.empty() && !state.running) break;
+            batch.swap(state.queue);
+            dropped = std::exchange(state.dropped, 0);
+        }
+
+        bytes.clear();
+        if (dropped > 0) {
+            bytes += ToUtf8(dformat(L"{}\t{}\tWARNING\t-\t{} log entries dropped, queue full\t"
+                                    L"mfly::log::WriterThread\tLog.cpp(0)\t-\t-\r\n",
+                                    Timestamp(), ::GetCurrentThreadId(), dropped));
+        }
+        for (const Record& record : batch) {
+            std::wstring line = record.line;
+            line += L'\t';
+            const std::wstring stack = symbols ? ResolveStack(record) : std::wstring();
+            if (stack.empty()) {
+                line += L'-';
+            } else {
+                // Quoted: the carriage returns between the frames must not end the record.
+                line += L'"';
+                line += stack;
+                line += L'"';
+            }
+            line += L"\r\n";
+            bytes += ToUtf8(line);
+        }
+        batch.clear();
+        file.Append(bytes);
+    }
+
+    file.Close();
+    if (symbols) ::SymCleanup(::GetCurrentProcess());
+}
+
+/// Starts the writer thread. \pre The writer is not running.
+void StartWriter(State& state) {
+    {
+        std::lock_guard<std::mutex> guard(state.mutex);
+        state.running = true;
+        state.dropped = 0;
+    }
+    state.writer = std::thread(WriterThread, state.filePath);
+    state.fileLogging.store(true, std::memory_order_release);
+}
+
+/// Lets the writer flush the queue and waits for it. Does nothing when it is not running.
+void StopWriter(State& state) {
+    state.fileLogging.store(false, std::memory_order_release);
+    if (!state.writer.joinable()) return;
+    {
+        std::lock_guard<std::mutex> guard(state.mutex);
+        state.running = false;
+    }
+    state.wake.notify_one();
+    state.writer.join();
+}
+
+/// Serializes SetFileLogging and Shutdown, which start and join the writer.
+std::mutex g_controlMutex;
+
+/**
+ * \brief Writes one line to the debugger and queues it for the file.
+ *
+ * The call stack is captured here, on the logging thread - it cannot be
+ * taken anywhere else - but only resolved later by the writer.
+ *
+ * \param line Line without call stack and without a trailing newline.
+ * \param skip Frames of the logging machinery above this function to leave
+ *             out, so that the first frame is the log statement itself.
+ */
+MFLY_NOINLINE void Submit(const std::wstring& line, USHORT skip) {
     ::OutputDebugStringW((line + L"\r\n").c_str());
 
-    std::lock_guard<std::mutex> guard(g_mutex);
-    if (g_fileLogging) AppendToFile(line);
+    State& state = GetState();
+    if (!state.fileLogging.load(std::memory_order_acquire)) return;
+
+    Record record;
+    record.line = line;
+    record.frameCount = ::RtlCaptureStackBackTrace(static_cast<DWORD>(skip) + 1, kMaxFrames,
+                                                   record.frames.data(), nullptr);
+    {
+        std::lock_guard<std::mutex> guard(state.mutex);
+        if (!state.running) return;
+        if (state.queue.size() >= kMaxQueuedRecords) {
+            ++state.dropped;
+            return;
+        }
+        state.queue.push_back(std::move(record));
+    }
+    state.wake.notify_one();
+}
+
+}  // namespace
+
+MFLY_NOINLINE void writeDebugLog(const std::wstring& line) {
+    Submit(line, 1);  // skip writeDebugLog itself
 }
 
 void SetFileLogging(bool enabled) {
-    std::lock_guard<std::mutex> guard(g_mutex);
-    if (enabled && g_filePath.empty()) g_filePath = ResolveFilePath();
-    if (enabled && !g_fileLogging && !g_filePath.empty()) RetireFileWithoutHeader(g_filePath);
-    g_fileLogging = enabled && !g_filePath.empty();
+    std::lock_guard<std::mutex> control(g_controlMutex);
+    State& state = GetState();
+
+    if (!enabled) {
+        StopWriter(state);
+        return;
+    }
+    if (state.writer.joinable()) return;  // already on
+
+    {
+        std::lock_guard<std::mutex> guard(state.mutex);
+        if (state.filePath.empty()) state.filePath = ResolveFilePath();
+        if (state.filePath.empty()) return;
+    }
+    RetireFileWithOtherHeader(state.filePath);
+    StartWriter(state);
+}
+
+void Shutdown() {
+    std::lock_guard<std::mutex> control(g_controlMutex);
+    StopWriter(GetState());
 }
 
 std::wstring FilePath() {
-    std::lock_guard<std::mutex> guard(g_mutex);
-    return g_filePath.empty() ? ResolveFilePath() : g_filePath;
+    State& state = GetState();
+    std::lock_guard<std::mutex> guard(state.mutex);
+    return state.filePath.empty() ? ResolveFilePath() : state.filePath;
 }
-
 // ---------------------------------------------------------------------------
 // Opening the log (tray menu). Same lookup order as ClipWatch.
 // ---------------------------------------------------------------------------
@@ -587,7 +906,8 @@ constexpr const wchar_t* kEmpty = L"-";
  * \brief Assembles one log line.
  *
  * Column order: time, thread, level, duration, message, function, file(line),
- * detail. Every column is always filled - a log viewer parsing this as a
+ * detail. The writer thread appends the call stack as the ninth column.
+ * Every column is always filled - a log viewer parsing this as a
  * delimiter separated file would otherwise have to cope with empty fields.
  *
  * \param w          Call site.
@@ -604,22 +924,22 @@ std::wstring Compose(const Writer& w, std::wstring_view duration,
 
 }  // namespace
 
-void Writer::operator()(std::wstring_view msg) const {
-    writeDebugLog(Compose(*this, kEmpty, msg, kEmpty));
+MFLY_NOINLINE void Writer::operator()(std::wstring_view msg) const {
+    Submit(Compose(*this, kEmpty, msg, kEmpty), 1);  // skip this operator
 }
 
-void Writer::operator()(std::wstring_view msg, int durationMs) const {
-    writeDebugLog(Compose(*this, std::to_wstring(durationMs), msg, kEmpty));
+MFLY_NOINLINE void Writer::operator()(std::wstring_view msg, int durationMs) const {
+    Submit(Compose(*this, std::to_wstring(durationMs), msg, kEmpty), 1);
 }
 
-void Writer::operator()(std::wstring_view msg, std::wstring_view detail) const {
-    writeDebugLog(Compose(*this, kEmpty, msg, detail.empty() ? kEmpty : detail));
+MFLY_NOINLINE void Writer::operator()(std::wstring_view msg, std::wstring_view detail) const {
+    Submit(Compose(*this, kEmpty, msg, detail.empty() ? kEmpty : detail), 1);
 }
 
-void Writer::operator()(std::wstring_view msg, std::wstring_view detail,
+MFLY_NOINLINE void Writer::operator()(std::wstring_view msg, std::wstring_view detail,
                         int durationMs) const {
-    writeDebugLog(Compose(*this, std::to_wstring(durationMs), msg,
-                          detail.empty() ? kEmpty : detail));
+    Submit(Compose(*this, std::to_wstring(durationMs), msg,
+                   detail.empty() ? kEmpty : detail), 1);
 }
 
 }  // namespace mfly::log

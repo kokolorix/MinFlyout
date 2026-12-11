@@ -49,6 +49,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     if (!app.Init(instance)) {
         WRITE_ERROR_LOG(L"Initialization failed, exiting");
         app.Shutdown();
+        mfly::log::Shutdown();
         ::MessageBoxW(nullptr,
                       L"Initialization failed (could not install the mouse hook).",
                       L"MinFlyout", MB_ICONERROR | MB_OK);
@@ -58,6 +59,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     const int result = app.RunMessageLoop();
     app.Shutdown();
     WRITE_INFO_LOG(mfly::log::dformat(L"Exit code {}", result));
+    mfly::log::Shutdown();  // the file is written by a background thread: flush it
     ::ReleaseMutex(single);
     ::CloseHandle(single);
     return result;

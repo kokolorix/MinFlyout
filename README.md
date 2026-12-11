@@ -659,8 +659,8 @@ the call site stays short. Every line is tab separated and can be pasted into a 
 the file starts with a header row naming the columns:
 
 ```
-Zeit                     Thread  LogLevel  Duration(ms)  Message              Function            LogSource           Detail
-2026-08-19 22:14:07.913  9284    DEBUG  3         Minimize button detected 46x32  mfly::AppController::HandleMouseMove  AppController.cpp(193)  'Untitled - Notepad' [Notepad] pid 5312
+Zeit                     Thread  LogLevel  Duration(ms)  Message              Function            LogSource           Detail  Callstack
+2026-08-19 22:14:07.913  9284    DEBUG  3         Minimize button detected 46x32  mfly::AppController::HandleMouseMove  AppController.cpp(193)  'Untitled - Notepad' [Notepad] pid 5312  "1  # minflyout.exe  mfly::AppController::HandleMouseMove  C:\...\AppController.cpp(193)␍2  # ..."
 ```
 
 * Compiled in when `_DEBUG` or `_RELEASE_WITH_DEBUG_LOG` is defined; otherwise the macros
@@ -668,8 +668,20 @@ Zeit                     Thread  LogLevel  Duration(ms)  Message              Fu
   the binary (≈100 KB smaller in the MinGW release build).
 * Output always goes to `OutputDebugStringW` (visible in DebugView or the VS output window).
   `"logToFile": true` in the configuration additionally writes
-  `%APPDATA%\MinFlyout\minflyout.log`, UTF-8 with BOM, rotated to `.log.1` at 1 MB.
-  A file from before the header row existed is moved to `.log.1` when logging starts.
+  `%APPDATA%\MinFlyout\minflyout.log`, UTF-8 with BOM, rotated to `.log.1` at 8 MB.
+  A file with a different header row (older versions without the call stack column) is
+  moved to `.log.1` when logging starts.
+* **The file is written by a background thread**, as in ClipWatch. A log statement writes the
+  debugger output, captures its call stack (`RtlCaptureStackBackTrace`, 24 frames) and queues
+  the line; the writer thread resolves the symbols with dbghelp, converts to UTF-8 and appends
+  the whole batch in one `WriteFile`. Neither the UI thread nor the hook thread waits for the
+  disk. Switching `logToFile` off and `mfly::log::Shutdown()` at the end of `wWinMain` flush the
+  queue before the thread ends. Should more than 20 000 lines pile up, further lines are
+  dropped and a `WARNING` line says how many.
+* **Call stack column** (file only), laid out like ClipWatch's: one frame per
+  `N  # Module  Symbol  File(Line)`, the frames separated by a bare CR inside a quoted field.
+  LogViewer splits it into module, function and source location. Symbol names and lines
+  need the PDB next to the EXE; without it the frames show module and address.
 * The tray menu opens the log: *Open log* and *Open log folder* (Explorer, file selected).
 * *Open log* picks the viewer as ClipWatch does: a `LogViewer` found on the PATH
   (`where LogViewer`, with the machine and user PATH read afresh from the registry, so a
@@ -680,7 +692,7 @@ Zeit                     Thread  LogLevel  Duration(ms)  Message              Fu
   `mfly::log::Describe(hwnd)` renders a foreign window as `'title' [class] pid N`.
 * Nothing is logged from the hook callbacks or from the pre-test that runs on every throttled
   mouse move — that would drown the log and slow down the input path.
-* Every line has exactly eight columns and never leaves one empty (`-` stands in), so log
+* Every line has exactly nine columns and never leaves one empty (`-` stands in), so log
   viewers that read it as a delimiter separated file do not trip over gaps.
 
 ### LogViewPlus
@@ -689,11 +701,11 @@ Parser `DsvParser`, file name pattern `minflyout.log`, *Is RegEx* off, and these
 arguments — the separators are real tab characters:
 
 ```
-%d{yyyy-MM-dd HH:mm:ss.fff}	%t	%p	%s{Duration}	%m	%c	%s{Source}	%S{Detail}
+%d{yyyy-MM-dd HH:mm:ss.fff}	%t	%p	%s{Duration}	%m	%c	%s{Source}	%S{Detail}	%S{Callstack}
 ```
 
 LogViewPlus derives the delimiter from the pattern itself: the first non-space character that
-is not part of a specifier — here the tab. The eight columns map like this:
+is not part of a specifier — here the tab. The nine columns map like this:
 
 | # | Content | Specifier | Why |
 |---|---|---|---|
@@ -705,6 +717,7 @@ is not part of a specifier — here the tab. The eight columns map like this:
 | 6 | function | `%c` | mapped to the logger column, so filtering by origin works |
 | 7 | `AppController.cpp(193)` | `%s{Source}` | no spaces, own column |
 | 8 | detail, or `-` | `%S{Detail}` | window titles contain spaces |
+| 9 | call stack in quotes, frames separated by CR | `%S{Callstack}` | LogViewer shows it as a stack; elsewhere it is one long field |
 
 `tools/minflyout-sample.log` holds the header and ten representative lines — one per level and one per
 overload — for the *Testing* tab, so the parser can be checked without running the program.

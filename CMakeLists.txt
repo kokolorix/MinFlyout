@@ -70,7 +70,8 @@ target_compile_definitions(minflyout PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEA
 # ole32/uuid: SHGetKnownFolderPath and FOLDERID_RoamingAppData.
 # DPI and DWM functions are resolved at run time via GetProcAddress.
 # comctl32: list view and tooltip of the About dialog.
-target_link_libraries(minflyout PRIVATE user32 gdi32 shell32 advapi32 ole32 uuid comctl32)
+# dbghelp: symbols for the call stack column of the log.
+target_link_libraries(minflyout PRIVATE user32 gdi32 shell32 advapi32 ole32 uuid comctl32 dbghelp)
 add_dependencies(minflyout version)
 
 if(MSVC)

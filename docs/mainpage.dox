@@ -375,11 +375,19 @@
  *
  * Output goes to \c OutputDebugStringW, and with \c "logToFile": \c true also
  * to \c \%APPDATA%\\MinFlyout\\minflyout.log. Every line is tab separated, has
- * exactly eight columns and never leaves one empty - \c "-" stands in:
+ * exactly nine columns and never leaves one empty - \c "-" stands in:
  *
  * ```
- * time  thread  level  duration  message  function  file(line)  detail
+ * time  thread  level  duration  message  function  file(line)  detail  callstack
  * ```
+ *
+ * The file is written by a background thread, as in ClipWatch: a log
+ * statement writes the debugger output, captures the call stack and queues
+ * the line; the writer resolves the symbols with dbghelp and appends whole
+ * batches. \ref mfly::log::Shutdown flushes the queue at the end of
+ * \c wWinMain. The call stack column has one frame per
+ * "N  # Module  Symbol  File(Line)", separated by a bare CR inside quotes -
+ * the layout LogViewer splits into module, function and source location.
  *
  * Nothing is logged from the hook callbacks or from the cheap pre-test that
  * runs on every throttled mouse move.
@@ -390,11 +398,11 @@
  * and these parser arguments - the separators are real tab characters:
  *
  * ```
- * %d{yyyy-MM-dd HH:mm:ss.fff}	%t	%p	%s{Duration}	%m	%c	%s{Source}	%S{Detail}
+ * %d{yyyy-MM-dd HH:mm:ss.fff}	%t	%p	%s{Duration}	%m	%c	%s{Source}	%S{Detail}	%S{Callstack}
  * ```
  *
  * LogViewPlus derives the delimiter from the pattern itself: the first
- * non-space character that is not part of a specifier, here the tab. The eight
+ * non-space character that is not part of a specifier, here the tab. The nine
  * columns map as follows.
  *
  * | # | Content | Specifier | Why |
@@ -407,6 +415,7 @@
  * | 6 | function | <code>\%c</code> | mapped to the logger column, so filtering by origin works |
  * | 7 | `AppController.cpp(193)` | <code>\%s{Source}</code> | no spaces, own column |
  * | 8 | detail, or `-` | <code>\%S{Detail}</code> | window titles contain spaces |
+ * | 9 | call stack in quotes, frames separated by CR | <code>\%S{Callstack}</code> | LogViewer shows it as a stack |
  *
  * \c tools/minflyout-sample.log holds ten representative lines - one per level
  * and one per overload - for the \e Testing tab, so the parser can be checked

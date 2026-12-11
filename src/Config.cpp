@@ -75,7 +75,7 @@ constexpr const char* kTemplate =
     "  \"traceDetection\": false,\n"
     "\n"
     "  // Write the debug log to minflyout.log next to this file. The log always\n"
-    "  // goes to the debugger output; this adds the file (rotated at 1 MB).\n"
+    "  // goes to the debugger output; this adds the file (rotated at 8 MB).\n"
     "  // Only has an effect in builds with logging compiled in.\n"
     "  \"logToFile\": false,\n"
     "\n"

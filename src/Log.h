@@ -17,13 +17,21 @@
  * defined. Otherwise the macros swallow their arguments without evaluating
  * them; see the disabled branch at the bottom of this file.
  *
- * Every line is tab separated, has exactly eight columns and never leaves one
+ * Every line is tab separated, has exactly nine columns and never leaves one
  * empty ("-" stands in), so the file can be read by a log viewer or pasted
  * into a spreadsheet as it is:
  *
  * ```
- * time  thread  level  duration  message  function  file(line)  detail
+ * time  thread  level  duration  message  function  file(line)  detail  callstack
  * ```
+ *
+ * The call stack (file only) is laid out as in ClipWatch: one frame per
+ * "N  # Module  Symbol  File(Line)", the frames separated by a bare carriage
+ * return inside a quoted field, which is what LogViewer splits on.
+ *
+ * Writing the file is asynchronous: a log statement captures the call stack
+ * and queues the line; one background thread resolves the symbols and writes
+ * the file in batches. \ref mfly::log::Shutdown flushes the queue on exit.
  */
 #pragma once
 
@@ -52,9 +60,10 @@ std::wstring dformat(std::wformat_string<Args...> fmt, Args&&... args) {
 /**
  * \brief Writes one finished line to all active sinks.
  *
- * Always goes to \c OutputDebugStringW; additionally to the log file when
- * \ref mfly::log::SetFileLogging enabled it. The function is thread-safe - the hook
- * thread and the UI thread both log.
+ * Always goes to \c OutputDebugStringW, right away on the calling thread.
+ * When \ref mfly::log::SetFileLogging enabled the file, the line and the
+ * caller's stack are also queued for the background writer; the call does not
+ * wait for the file. Thread-safe - the hook thread and the UI thread both log.
  *
  * \param line Line to write (without a trailing newline).
  */
@@ -65,11 +74,21 @@ void writeDebugLog(const std::wstring& line);
  *
  * The file lives next to the configuration in
  * \c %APPDATA%\\MinFlyout\\minflyout.log and is rotated to \c .1 once it
- * exceeds one megabyte.
+ * exceeds eight megabytes. Switching on starts the background writer thread;
+ * switching off writes out everything still queued and ends the thread.
  *
  * \param enabled \c true also writes to the file.
  */
 void SetFileLogging(bool enabled);
+
+/**
+ * \brief Flushes the queued lines and stops the background writer.
+ *
+ * Call once at the end of the program, after the last log statement that
+ * should still reach the file. Lines logged afterwards only go to the
+ * debugger output. Safe to call when file logging was never on.
+ */
+void Shutdown();
 
 /// \return Full path of the log file (empty if \c %APPDATA% is unavailable).
 std::wstring FilePath();
