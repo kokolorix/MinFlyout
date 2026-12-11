@@ -245,6 +245,7 @@ bool FindBeyondCompareFive(std::wstring& out) {
 
 /// Worker that answers both questions and stores the answers.
 DWORD WINAPI ProbeWork(LPVOID) {
+    log::NameCurrentThread(L"SettingsProbe");
     // The one call that can take its time: a mapped drive whose host is gone.
     const bool folder = DirectoryExists(kSettingsRoot);
 

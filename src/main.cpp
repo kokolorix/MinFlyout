@@ -35,6 +35,7 @@ void EnableDpiAwareness() {
  * \return Process exit code.
  */
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
+    mfly::log::NameCurrentThread(L"UI");
     EnableDpiAwareness();
 
     HANDLE single = ::CreateMutexW(nullptr, TRUE, L"Local\\MinFlyout.SingleInstance");

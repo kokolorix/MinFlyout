@@ -141,6 +141,7 @@ void ConfigWatcher::Stop() {
 }
 
 DWORD WINAPI ConfigWatcher::ThreadMain(LPVOID param) {
+    log::NameCurrentThread(L"ConfigWatcher");
     static_cast<ConfigWatcher*>(param)->Run();
     return 0;
 }

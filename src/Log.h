@@ -17,13 +17,17 @@
  * defined. Otherwise the macros swallow their arguments without evaluating
  * them; see the disabled branch at the bottom of this file.
  *
- * Every line is tab separated, has exactly nine columns and never leaves one
+ * Every line is tab separated, has exactly ten columns and never leaves one
  * empty ("-" stands in), so the file can be read by a log viewer or pasted
  * into a spreadsheet as it is:
  *
  * ```
- * time  thread  level  duration  message  function  file(line)  detail  callstack
+ * time  process  thread  level  duration  message  function  file(line)  detail  callstack
  * ```
+ *
+ * The process column reads "1234 (MinFlyout)", the thread column "5678" or,
+ * for a thread named with \ref mfly::log::NameCurrentThread, "5678 (Hook)" -
+ * the same spelling as ClipWatch.
  *
  * The call stack (file only) is laid out as in ClipWatch: one frame per
  * "N  # Module  Symbol  File(Line)", the frames separated by a bare carriage
@@ -80,6 +84,17 @@ void writeDebugLog(const std::wstring& line);
  * \param enabled \c true also writes to the file.
  */
 void SetFileLogging(bool enabled);
+
+/**
+ * \brief Gives the calling thread a name for the thread column ("1234 (Hook)").
+ *
+ * Uses \c SetThreadDescription where available, so debuggers show the name as
+ * well. Call it before the thread's first log statement: the column is built
+ * once per thread.
+ *
+ * \param name Short name of the thread.
+ */
+void NameCurrentThread(const wchar_t* name);
 
 /**
  * \brief Flushes the queued lines and stops the background writer.

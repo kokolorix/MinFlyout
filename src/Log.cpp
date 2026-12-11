@@ -56,7 +56,7 @@ constexpr size_t kMaxQueuedRecords = 20000;
  * spelling; LogViewer, LogViewPlus and Excel show them as column titles.
  */
 constexpr char kHeader[] =
-    "Zeit\tThread\tLogLevel\tDuration(ms)\tMessage\tFunction\tLogSource\tDetail\tCallstack\r\n";
+    "Zeit\tProzess\tThread\tLogLevel\tDuration(ms)\tMessage\tFunction\tLogSource\tDetail\tCallstack\r\n";
 
 /// UTF-8 byte order mark.
 constexpr char kBom[] = "\xEF\xBB\xBF";
@@ -158,6 +158,49 @@ std::wstring Timestamp() {
 }
 
 /**
+ * \brief The process column, "1234 (MinFlyout)", as in ClipWatch.
+ *
+ * Built once; the pid tells the runs in one file apart (an earlier instance's
+ * lines stay in the file until it is rotated), the name the programs when
+ * logs are merged in LogViewer.
+ */
+const std::wstring& ProcessColumn() {
+    static const std::wstring column = [] {
+        wchar_t path[MAX_PATH] = {};
+        const DWORD length = ::GetModuleFileNameW(nullptr, path, MAX_PATH);
+        std::wstring name = (length > 0 && length < MAX_PATH) ? std::wstring(path, length) : L"MinFlyout";
+        if (const size_t slash = name.find_last_of(L"\\/"); slash != std::wstring::npos) name.erase(0, slash + 1);
+        if (const size_t dot = name.rfind(L'.'); dot != std::wstring::npos && dot > 0) name.erase(dot);
+        return dformat(L"{} ({})", ::GetCurrentProcessId(), name);
+    }();
+    return column;
+}
+
+/**
+ * \brief The thread column: "1234", or "1234 (name)" for a named thread.
+ *
+ * The name comes from \c GetThreadDescription (Windows 10 1607 and later,
+ * resolved at run time). Cached per thread, so name a thread before its first
+ * log statement.
+ */
+const std::wstring& ThreadColumn() {
+    thread_local std::wstring column;
+    if (!column.empty()) return column;
+
+    column = std::to_wstring(::GetCurrentThreadId());
+    using GetThreadDescriptionFn = HRESULT(WINAPI*)(HANDLE, PWSTR*);
+    static const auto getDescription = reinterpret_cast<GetThreadDescriptionFn>(
+        reinterpret_cast<void*>(::GetProcAddress(::GetModuleHandleW(L"kernel32.dll"),
+                                                 "GetThreadDescription")));
+    PWSTR description = nullptr;
+    if (getDescription && SUCCEEDED(getDescription(::GetCurrentThread(), &description)) && description) {
+        if (*description) column += dformat(L" ({})", description);
+        ::LocalFree(description);
+    }
+    return column;
+}
+
+/**
  * \brief Determines the path of the log file (next to the configuration).
  * \return Full path, or empty when \c %APPDATA% cannot be resolved.
  */
@@ -179,7 +222,7 @@ std::wstring ResolveFilePath() {
  * \brief Moves a log file with a different header out of the way.
  *
  * The viewers take the first line as column names. A file written before the
- * header existed, or with the eight columns before the call stack was added,
+ * header existed, or with fewer columns (before the call stack and the process),
  * would show the new lines under the wrong titles. It is renamed to ".1" like
  * a rotated file and stays available there.
  *
@@ -379,11 +422,7 @@ private:
 void WriterThread(std::wstring path) {
     State& state = GetState();
 
-    using SetThreadDescriptionFn = HRESULT(WINAPI*)(HANDLE, PCWSTR);
-    static const auto setDescription = reinterpret_cast<SetThreadDescriptionFn>(
-        reinterpret_cast<void*>(::GetProcAddress(::GetModuleHandleW(L"kernel32.dll"),
-                                                 "SetThreadDescription")));
-    if (setDescription) setDescription(::GetCurrentThread(), L"MinFlyout log writer");
+    NameCurrentThread(L"Log writer");
 
     ::SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_LINES);
     const bool symbols = ::SymInitializeW(::GetCurrentProcess(), nullptr, TRUE) != FALSE;
@@ -404,9 +443,10 @@ void WriterThread(std::wstring path) {
 
         bytes.clear();
         if (dropped > 0) {
-            bytes += ToUtf8(dformat(L"{}\t{}\tWARNING\t-\t{} log entries dropped, queue full\t"
-                                    L"mfly::log::WriterThread\tLog.cpp(0)\t-\t-\r\n",
-                                    Timestamp(), ::GetCurrentThreadId(), dropped));
+            bytes += ToUtf8(dformat(L"{}\t{}\t{}\tWARNING\t-\t{} log entries dropped, queue full\t"
+                                    L"mfly::log::WriterThread\t{}\t-\t-\r\n",
+                                    Timestamp(), ProcessColumn(), ThreadColumn(), dropped,
+                                    SourcePath(__FILE__) + L"(0)"));
         }
         for (const Record& record : batch) {
             std::wstring line = record.line;
@@ -512,6 +552,15 @@ void SetFileLogging(bool enabled) {
     }
     RetireFileWithOtherHeader(state.filePath);
     StartWriter(state);
+}
+
+void NameCurrentThread(const wchar_t* name) {
+    if (!name) return;
+    using SetThreadDescriptionFn = HRESULT(WINAPI*)(HANDLE, PCWSTR);
+    static const auto setDescription = reinterpret_cast<SetThreadDescriptionFn>(
+        reinterpret_cast<void*>(::GetProcAddress(::GetModuleHandleW(L"kernel32.dll"),
+                                                 "SetThreadDescription")));
+    if (setDescription) setDescription(::GetCurrentThread(), name);
 }
 
 void Shutdown() {
@@ -910,8 +959,9 @@ constexpr const wchar_t* kEmpty = L"-";
 /**
  * \brief Assembles one log line.
  *
- * Column order: time, thread, level, duration, message, function, file(line),
- * detail. The writer thread appends the call stack as the ninth column.
+ * Column order: time, process, thread, level, duration, message, function,
+ * file(line), detail. The writer thread appends the call stack as the tenth
+ * column.
  * Every column is always filled - a log viewer parsing this as a
  * delimiter separated file would otherwise have to cope with empty fields.
  *
@@ -922,8 +972,8 @@ constexpr const wchar_t* kEmpty = L"-";
  */
 std::wstring Compose(const Writer& w, std::wstring_view duration,
                      std::wstring_view msg, std::wstring_view detail) {
-    return dformat(L"{}\t{}\t{}\t{}\t{}\t{}\t{}({})\t{}",
-                   Timestamp(), ::GetCurrentThreadId(), w.level, duration, msg,
+    return dformat(L"{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}({})\t{}",
+                   Timestamp(), ProcessColumn(), ThreadColumn(), w.level, duration, msg,
                    Widen(w.function), SourcePath(w.file), w.line, detail);
 }
 

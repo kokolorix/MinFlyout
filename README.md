@@ -659,8 +659,8 @@ the call site stays short. Every line is tab separated and can be pasted into a 
 the file starts with a header row naming the columns:
 
 ```
-Zeit                     Thread  LogLevel  Duration(ms)  Message              Function            LogSource           Detail  Callstack
-2026-08-19 22:14:07.913  9284    DEBUG  3         Minimize button detected 46x32  mfly::AppController::HandleMouseMove  C:\Projects\MinFlyout\src\AppController.cpp(193)  'Untitled - Notepad' [Notepad] pid 5312  "1  # minflyout.exe  mfly::AppController::HandleMouseMove  C:\...\AppController.cpp(193)␍2  # ..."
+Zeit                     Prozess           Thread       LogLevel  Duration(ms)  Message              Function            LogSource           Detail  Callstack
+2026-08-19 22:14:07.913  5312 (MinFlyout)  9284 (UI)    DEBUG  3         Minimize button detected 46x32  mfly::AppController::HandleMouseMove  C:\Projects\MinFlyout\src\AppController.cpp(193)  'Untitled - Notepad' [Notepad] pid 5312  "1  # minflyout.exe  mfly::AppController::HandleMouseMove  C:\...\AppController.cpp(193)␍2  # ..."
 ```
 
 * Compiled in when `_DEBUG` or `_RELEASE_WITH_DEBUG_LOG` is defined; otherwise the macros
@@ -678,6 +678,9 @@ Zeit                     Thread  LogLevel  Duration(ms)  Message              Fu
   disk. Switching `logToFile` off and `mfly::log::Shutdown()` at the end of `wWinMain` flush the
   queue before the thread ends. Should more than 20 000 lines pile up, further lines are
   dropped and a `WARNING` line says how many.
+* **Process and thread** as in ClipWatch: `5312 (MinFlyout)` and `9284 (UI)`. The threads are
+  named with `mfly::log::NameCurrentThread` (UI, Hook, ConfigWatcher, SettingsProbe, Log writer),
+  which also shows the names in the debugger.
 * **Call stack column** (file only), laid out like ClipWatch's: one frame per
   `N  # Module  Symbol  File(Line)`, the frames separated by a bare CR inside a quoted field.
   LogViewer splits it into module, function and source location. Symbol names and lines
@@ -692,7 +695,7 @@ Zeit                     Thread  LogLevel  Duration(ms)  Message              Fu
   `mfly::log::Describe(hwnd)` renders a foreign window as `'title' [class] pid N`.
 * Nothing is logged from the hook callbacks or from the pre-test that runs on every throttled
   mouse move — that would drown the log and slow down the input path.
-* Every line has exactly nine columns and never leaves one empty (`-` stands in), so log
+* Every line has exactly ten columns and never leaves one empty (`-` stands in), so log
   viewers that read it as a delimiter separated file do not trip over gaps.
 
 ### LogViewPlus
@@ -701,23 +704,24 @@ Parser `DsvParser`, file name pattern `minflyout.log`, *Is RegEx* off, and these
 arguments — the separators are real tab characters:
 
 ```
-%d{yyyy-MM-dd HH:mm:ss.fff}	%t	%p	%s{Duration}	%m	%c	%S{Source}	%S{Detail}	%S{Callstack}
+%d{yyyy-MM-dd HH:mm:ss.fff}	%S{Process}	%t	%p	%s{Duration}	%m	%c	%S{Source}	%S{Detail}	%S{Callstack}
 ```
 
 LogViewPlus derives the delimiter from the pattern itself: the first non-space character that
-is not part of a specifier — here the tab. The nine columns map like this:
+is not part of a specifier — here the tab. The ten columns map like this:
 
 | # | Content | Specifier | Why |
 |---|---|---|---|
 | 1 | `2026-08-19 22:14:07.913` | `%d{yyyy-MM-dd HH:mm:ss.fff}` | `fff` matches exactly three digits |
-| 2 | thread id | `%t` | UI thread and hook thread are told apart by this |
-| 3 | `DEBUG` `INFO` `WARNING` `ERROR` | `%p` | the level names LogViewPlus knows |
-| 4 | duration in ms, or `-` | `%s{Duration}` | own column, sortable |
-| 5 | message | `%m` | may contain spaces |
-| 6 | function | `%c` | mapped to the logger column, so filtering by origin works |
-| 7 | `C:\Projects\MinFlyout\src\AppController.cpp(193)` | `%S{Source}` | full path, so LogViewer can open the file; may contain spaces |
-| 8 | detail, or `-` | `%S{Detail}` | window titles contain spaces |
-| 9 | call stack in quotes, frames separated by CR | `%S{Callstack}` | LogViewer shows it as a stack; elsewhere it is one long field |
+| 2 | `5312 (MinFlyout)` | `%S{Process}` | pid and program, as in ClipWatch; tells runs and merged logs apart |
+| 3 | `9284 (UI)`, `7716 (Hook)` | `%t` | thread id and name |
+| 4 | `DEBUG` `INFO` `WARNING` `ERROR` | `%p` | the level names LogViewPlus knows |
+| 5 | duration in ms, or `-` | `%s{Duration}` | own column, sortable |
+| 6 | message | `%m` | may contain spaces |
+| 7 | function | `%c` | mapped to the logger column, so filtering by origin works |
+| 8 | `C:\Projects\MinFlyout\src\AppController.cpp(193)` | `%S{Source}` | full path, so LogViewer can open the file; may contain spaces |
+| 9 | detail, or `-` | `%S{Detail}` | window titles contain spaces |
+| 10 | call stack in quotes, frames separated by CR | `%S{Callstack}` | LogViewer shows it as a stack; elsewhere it is one long field |
 
 `tools/minflyout-sample.log` holds the header and ten representative lines — one per level and one per
 overload — for the *Testing* tab, so the parser can be checked without running the program.
