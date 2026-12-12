@@ -251,12 +251,15 @@ std::wstring PreviousFilePath(const std::wstring& path) {
  * Runs before the writer thread starts, so nothing else touches the file.
  *
  * \param path Path of the log file.
+ * \return \c false when the file has another header but could not be moved
+ *         (a viewer holding it without FILE_SHARE_DELETE); appending to it
+ *         would put the lines under the wrong column titles.
  */
-void RetireFileWithOtherHeader(const std::wstring& path) {
+bool RetireFileWithOtherHeader(const std::wstring& path) {
     HANDLE file = ::CreateFileW(path.c_str(), GENERIC_READ,
                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                 nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return;  // no file yet
+    if (file == INVALID_HANDLE_VALUE) return true;  // no file yet
 
     constexpr size_t kBomSize = sizeof(kBom) - 1;
     constexpr size_t kHeaderSize = sizeof(kHeader) - 1;
@@ -264,19 +267,19 @@ void RetireFileWithOtherHeader(const std::wstring& path) {
     DWORD read = 0;
     const BOOL ok = ::ReadFile(file, start, sizeof(start), &read, nullptr);
     ::CloseHandle(file);
-    if (!ok || read == 0) return;  // empty: the writer adds the header
+    if (!ok || read == 0) return true;  // empty: the writer adds the header
 
     const std::string_view actual(start, read);
     const std::string_view expected = std::string_view(kBom, kBomSize);
     if (actual.size() == sizeof(start) &&
         actual.substr(0, kBomSize) == expected &&
         actual.substr(kBomSize) == std::string_view(kHeader, kHeaderSize)) {
-        return;
+        return true;
     }
 
     const std::wstring previous = PreviousFilePath(path);
     ::DeleteFileW(previous.c_str());
-    ::MoveFileW(path.c_str(), previous.c_str());
+    return ::MoveFileW(path.c_str(), previous.c_str()) != FALSE;
 }
 
 // ---------------------------------------------------------------------------
@@ -572,7 +575,14 @@ void SetFileLogging(bool enabled) {
         if (state.filePath.empty()) state.filePath = ResolveFilePath();
         if (state.filePath.empty()) return;
     }
-    RetireFileWithOtherHeader(state.filePath);
+    if (!RetireFileWithOtherHeader(state.filePath)) {
+        // Still there with the old header: write this run to a file of its own
+        // ("...-Debug-1234.log"), so the columns match their titles.
+        std::lock_guard<std::mutex> guard(state.mutex);
+        const size_t dot = state.filePath.rfind(L".log");
+        state.filePath = (dot == std::wstring::npos ? state.filePath : state.filePath.substr(0, dot)) +
+                         dformat(L"-{}.log", ::GetCurrentProcessId());
+    }
     StartWriter(state);
 }
 
