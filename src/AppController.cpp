@@ -11,6 +11,7 @@
 #include <shellapi.h>
 
 #include "Config.h"
+#include "DarkMode.h"
 #include "Diagnostics.h"
 #include "ItemRegistry.h"
 #include "Log.h"
@@ -215,6 +216,10 @@ bool AppController::Init(HINSTANCE instance) {
     }
 
     TrayStash::Instance().Init(hwnd_);
+
+    // hwnd_ owns the tray menu, so it is the window uxtheme has to see as
+    // dark-capable. See DarkMode.h.
+    darkmode::Init(hwnd_);
 
     // Without this the icon is lost for good the first time explorer.exe
     // restarts. The filter matters when we run elevated: UIPI would otherwise
@@ -1876,6 +1881,13 @@ LRESULT AppController::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         default:
             break;
         }
+        break;
+
+    case WM_SETTINGCHANGE:
+        // "ImmersiveColorSet": light/dark app mode switched in the settings.
+        // The menu is built anew on every open, so dropping the cached menu
+        // theme is all it takes.
+        darkmode::OnSettingChange(lParam);
         break;
 
     case WM_QUERYENDSESSION:
