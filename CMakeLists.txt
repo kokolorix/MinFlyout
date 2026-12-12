@@ -41,6 +41,7 @@ add_executable(minflyout WIN32
     src/AppController.cpp
     src/CaptionProbe.cpp
     src/CaptionGeometry.cpp
+    src/DarkMode.cpp
     src/Diagnostics.cpp
     src/DragWatcher.cpp
     src/HookThread.cpp
@@ -68,7 +69,8 @@ add_executable(minflyout WIN32
 target_include_directories(minflyout PRIVATE src res)
 target_compile_definitions(minflyout PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 # ole32/uuid: SHGetKnownFolderPath and FOLDERID_RoamingAppData.
-# DPI and DWM functions are resolved at run time via GetProcAddress.
+# DPI, DWM and uxtheme (dark menu) functions are resolved at run time via
+# GetProcAddress.
 # comctl32: list view and tooltip of the About dialog.
 target_link_libraries(minflyout PRIVATE user32 gdi32 shell32 advapi32 ole32 uuid comctl32)
 add_dependencies(minflyout version)

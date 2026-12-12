@@ -84,6 +84,7 @@ if exist P:\Sachen\SW\Tools\$(ProjectName)\$(Platform) (
     <ClCompile Include="src\CaptionProbe.cpp" />
     <ClCompile Include="src\Common.cpp" />
     <ClCompile Include="src\Config.cpp" />
+    <ClCompile Include="src\DarkMode.cpp" />
     <ClCompile Include="src\ConfigWatcher.cpp" />
     <ClCompile Include="src\Diagnostics.cpp" />
     <ClCompile Include="src\DragWatcher.cpp" />
@@ -109,6 +110,7 @@ if exist P:\Sachen\SW\Tools\$(ProjectName)\$(Platform) (
     <ClInclude Include="src\CaptionProbe.h" />
     <ClInclude Include="src\Common.h" />
     <ClInclude Include="src\Config.h" />
+    <ClInclude Include="src\DarkMode.h" />
     <ClInclude Include="src\ConfigWatcher.h" />
     <ClInclude Include="src\Diagnostics.h" />
     <ClInclude Include="src\DragWatcher.h" />

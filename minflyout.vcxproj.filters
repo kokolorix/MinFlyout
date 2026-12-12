@@ -30,6 +30,9 @@
     <ClCompile Include="src\Common.cpp">
       <Filter>App</Filter>
     </ClCompile>
+    <ClCompile Include="src\DarkMode.cpp">
+      <Filter>UI</Filter>
+    </ClCompile>
     <ClCompile Include="src\CaptionProbe.cpp">
       <Filter>Detection</Filter>
     </ClCompile>
@@ -103,6 +106,9 @@
     </ClInclude>
     <ClInclude Include="src\Common.h">
       <Filter>App</Filter>
+    </ClInclude>
+    <ClInclude Include="src\DarkMode.h">
+      <Filter>UI</Filter>
     </ClInclude>
     <ClInclude Include="src\CaptionProbe.h">
       <Filter>Detection</Filter>
