@@ -491,7 +491,7 @@ to `minflyout-diagnosis.txt` next to the configuration; a balloon confirms both.
 entry *Open diagnosis file* does the same and opens the file.
 
 This works in a plain release build. The `WRITE_*_LOG` macros do not: they are compiled in only
-with `_DEBUG` or `_RELEASE_WITH_DEBUG_LOG`, so `minflyout.log` stays empty in a release build no
+with `_DEBUG` or `_RELEASE_WITH_DEBUG_LOG`, so `MinFlyout.exe-Debug.log` stays empty in a release build no
 matter what `logToFile` says. The diagnosis reports which of the two cases you are in on its
 second line.
 
@@ -589,7 +589,7 @@ parse. *Reload configuration* in the tray menu still does the same by hand.
 
 The watch sits on the folder rather than on the file: editors that save by writing a
 temporary file and renaming it over the original would otherwise slip through. Entries are
-filtered by name (`minflyout.log` lives in the same folder), and 300 ms of silence must pass
+filtered by name (`MinFlyout.exe-Debug.log` lives in the same folder), and 300 ms of silence must pass
 before the reload runs, so one save is one reload and not three. `"watchConfig": false` turns
 it off — worth knowing if `%APPDATA%` is redirected to a share that reports no changes.
 
@@ -659,8 +659,8 @@ the call site stays short. Every line is tab separated and can be pasted into a 
 the file starts with a header row naming the columns:
 
 ```
-Zeit                     Thread  LogLevel  Duration(ms)  Message              Function            LogSource           Detail
-2026-08-19 22:14:07.913  9284    DEBUG  3         Minimize button detected 46x32  mfly::AppController::HandleMouseMove  AppController.cpp(193)  'Untitled - Notepad' [Notepad] pid 5312
+Zeit                     Prozess           Thread       LogLevel  Duration(ms)  Message              Function            LogSource           Detail  Callstack
+2026-08-19 22:14:07.913  7744 (notepad)    9284 (UI)    DEBUG  3         Minimize button detected 46x32  mfly::AppController::HandleMouseMove  C:\Projects\MinFlyout\src\AppController.cpp(193)  'Untitled - Notepad' [Notepad] notepad.exe pid 5312  "1  # minflyout.exe  mfly::AppController::HandleMouseMove  C:\...\AppController.cpp(193)␍2  # ..."
 ```
 
 * Compiled in when `_DEBUG` or `_RELEASE_WITH_DEBUG_LOG` is defined; otherwise the macros
@@ -668,8 +668,26 @@ Zeit                     Thread  LogLevel  Duration(ms)  Message              Fu
   the binary (≈100 KB smaller in the MinGW release build).
 * Output always goes to `OutputDebugStringW` (visible in DebugView or the VS output window).
   `"logToFile": true` in the configuration additionally writes
-  `%APPDATA%\MinFlyout\minflyout.log`, UTF-8 with BOM, rotated to `.log.1` at 1 MB.
-  A file from before the header row existed is moved to `.log.1` when logging starts.
+  `%APPDATA%\MinFlyout\MinFlyout.exe-Debug.log`, UTF-8 with BOM, rotated to `MinFlyout.exe-Debug1.log` at 8 MB.
+  A file with a different header row (older versions without the call stack column) is
+  moved to `…-Debug1.log` when logging starts.
+* **The file is written by a background thread**, as in ClipWatch. A log statement writes the
+  debugger output, captures its call stack (`RtlCaptureStackBackTrace`, 24 frames) and queues
+  the line; the writer thread resolves the symbols with dbghelp, converts to UTF-8 and appends
+  the whole batch in one `WriteFile`. Neither the UI thread nor the hook thread waits for the
+  disk. Switching `logToFile` off and `mfly::log::Shutdown()` at the end of `wWinMain` flush the
+  queue before the thread ends. Should more than 20 000 lines pile up, further lines are
+  dropped and a `WARNING` line says how many.
+* **Process**: the program the operation acted on, `7744 (notepad)`, for every statement whose
+  detail is `mfly::log::Describe(hwnd)`; otherwise MinFlyout itself, `5312 (MinFlyout)`. So
+  LogViewer can filter the log by target program.
+* **Thread** as in ClipWatch: `9284 (UI)`. The threads are
+  named with `mfly::log::NameCurrentThread` (UI, Hook, ConfigWatcher, SettingsProbe, Log writer),
+  which also shows the names in the debugger.
+* **Call stack column** (file only), laid out like ClipWatch's: one frame per
+  `N  # Module  Symbol  File(Line)`, the frames separated by a bare CR inside a quoted field.
+  LogViewer splits it into module, function and source location. Symbol names and lines
+  need the PDB next to the EXE; without it the frames show module and address.
 * The tray menu opens the log: *Open log* and *Open log folder* (Explorer, file selected).
 * *Open log* picks the viewer as ClipWatch does: a `LogViewer` found on the PATH
   (`where LogViewer`, with the machine and user PATH read afresh from the registry, so a
@@ -677,34 +695,37 @@ Zeit                     Thread  LogLevel  Duration(ms)  Message              Fu
   the `.log` association. The column names follow the ClipWatch spelling and the levels
   are `DEBUG`, `INFO`, `WARNING`, `ERROR`, so both programs' logs read the same.
 * `mfly::log::Stopwatch` feeds the duration column from the performance counter;
-  `mfly::log::Describe(hwnd)` renders a foreign window as `'title' [class] pid N`.
+  `mfly::log::Describe(hwnd)` renders a foreign window as `'title' [class]` for the detail column and
+  `pid (program)` for the process column.
 * Nothing is logged from the hook callbacks or from the pre-test that runs on every throttled
   mouse move — that would drown the log and slow down the input path.
-* Every line has exactly eight columns and never leaves one empty (`-` stands in), so log
+* Every line has exactly ten columns and never leaves one empty (`-` stands in), so log
   viewers that read it as a delimiter separated file do not trip over gaps.
 
 ### LogViewPlus
 
-Parser `DsvParser`, file name pattern `minflyout.log`, *Is RegEx* off, and these parser
+Parser `DsvParser`, file name pattern `MinFlyout.exe-Debug.log`, *Is RegEx* off, and these parser
 arguments — the separators are real tab characters:
 
 ```
-%d{yyyy-MM-dd HH:mm:ss.fff}	%t	%p	%s{Duration}	%m	%c	%s{Source}	%S{Detail}
+%d{yyyy-MM-dd HH:mm:ss.fff}	%S{Process}	%t	%p	%s{Duration}	%m	%c	%S{Source}	%S{Detail}	%S{Callstack}
 ```
 
 LogViewPlus derives the delimiter from the pattern itself: the first non-space character that
-is not part of a specifier — here the tab. The eight columns map like this:
+is not part of a specifier — here the tab. The ten columns map like this:
 
 | # | Content | Specifier | Why |
 |---|---|---|---|
 | 1 | `2026-08-19 22:14:07.913` | `%d{yyyy-MM-dd HH:mm:ss.fff}` | `fff` matches exactly three digits |
-| 2 | thread id | `%t` | UI thread and hook thread are told apart by this |
-| 3 | `DEBUG` `INFO` `WARNING` `ERROR` | `%p` | the level names LogViewPlus knows |
-| 4 | duration in ms, or `-` | `%s{Duration}` | own column, sortable |
-| 5 | message | `%m` | may contain spaces |
-| 6 | function | `%c` | mapped to the logger column, so filtering by origin works |
-| 7 | `AppController.cpp(193)` | `%s{Source}` | no spaces, own column |
-| 8 | detail, or `-` | `%S{Detail}` | window titles contain spaces |
+| 2 | `7744 (notepad)`, `5312 (MinFlyout)` | `%S{Process}` | the target window's process, otherwise MinFlyout's own |
+| 3 | `9284 (UI)`, `7716 (Hook)` | `%t` | thread id and name |
+| 4 | `DEBUG` `INFO` `WARNING` `ERROR` | `%p` | the level names LogViewPlus knows |
+| 5 | duration in ms, or `-` | `%s{Duration}` | own column, sortable |
+| 6 | message | `%m` | may contain spaces |
+| 7 | function | `%c` | mapped to the logger column, so filtering by origin works |
+| 8 | `C:\Projects\MinFlyout\src\AppController.cpp(193)` | `%S{Source}` | full path, so LogViewer can open the file; may contain spaces |
+| 9 | detail, or `-` | `%S{Detail}` | window titles contain spaces |
+| 10 | call stack in quotes, frames separated by CR | `%S{Callstack}` | LogViewer shows it as a stack; elsewhere it is one long field |
 
 `tools/minflyout-sample.log` holds the header and ten representative lines — one per level and one per
 overload — for the *Testing* tab, so the parser can be checked without running the program.

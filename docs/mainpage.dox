@@ -374,39 +374,49 @@
  * arguments are discarded without being evaluated.
  *
  * Output goes to \c OutputDebugStringW, and with \c "logToFile": \c true also
- * to \c \%APPDATA%\\MinFlyout\\minflyout.log. Every line is tab separated, has
- * exactly eight columns and never leaves one empty - \c "-" stands in:
+ * to \c \%APPDATA%\\MinFlyout\\MinFlyout.exe-Debug.log. Every line is tab separated, has
+ * exactly ten columns and never leaves one empty - \c "-" stands in:
  *
  * ```
- * time  thread  level  duration  message  function  file(line)  detail
+ * time  process  thread  level  duration  message  function  file(line)  detail  callstack
  * ```
+ *
+ * The file is written by a background thread, as in ClipWatch: a log
+ * statement writes the debugger output, captures the call stack and queues
+ * the line; the writer resolves the symbols with dbghelp and appends whole
+ * batches. \ref mfly::log::Shutdown flushes the queue at the end of
+ * \c wWinMain. The call stack column has one frame per
+ * "N  # Module  Symbol  File(Line)", separated by a bare CR inside quotes -
+ * the layout LogViewer splits into module, function and source location.
  *
  * Nothing is logged from the hook callbacks or from the cheap pre-test that
  * runs on every throttled mouse move.
  *
  * \subsection main_logviewplus Reading the log in LogViewPlus
  *
- * Parser \c DsvParser, file name pattern \c minflyout.log, \e "Is RegEx" off,
+ * Parser \c DsvParser, file name pattern \c MinFlyout.exe-Debug.log, \e "Is RegEx" off,
  * and these parser arguments - the separators are real tab characters:
  *
  * ```
- * %d{yyyy-MM-dd HH:mm:ss.fff}	%t	%p	%s{Duration}	%m	%c	%s{Source}	%S{Detail}
+ * %d{yyyy-MM-dd HH:mm:ss.fff}	%S{Process}	%t	%p	%s{Duration}	%m	%c	%S{Source}	%S{Detail}	%S{Callstack}
  * ```
  *
  * LogViewPlus derives the delimiter from the pattern itself: the first
- * non-space character that is not part of a specifier, here the tab. The eight
+ * non-space character that is not part of a specifier, here the tab. The ten
  * columns map as follows.
  *
  * | # | Content | Specifier | Why |
  * |---|---|---|---|
  * | 1 | `2026-08-19 22:14:07.913` | <code>\%d{yyyy-MM-dd HH:mm:ss.fff}</code> | \c fff matches exactly three digits |
- * | 2 | thread id | <code>\%t</code> | tells the UI thread and the hook thread apart |
- * | 3 | `DEBUG` `INFO` `WARN` `ERROR` | <code>\%p</code> | the level names LogViewPlus knows |
- * | 4 | duration in ms, or `-` | <code>\%s{Duration}</code> | own column, sortable |
- * | 5 | message | <code>\%m</code> | may contain spaces |
- * | 6 | function | <code>\%c</code> | mapped to the logger column, so filtering by origin works |
- * | 7 | `AppController.cpp(193)` | <code>\%s{Source}</code> | no spaces, own column |
- * | 8 | detail, or `-` | <code>\%S{Detail}</code> | window titles contain spaces |
+ * | 2 | `7744 (notepad)` or `5312 (MinFlyout)` | <code>\%S{Process}</code> | the target window's process (\ref mfly::log::Describe), otherwise MinFlyout's own |
+ * | 3 | `9284 (UI)`, `7716 (Hook)` | <code>\%t</code> | thread id and name (\ref mfly::log::NameCurrentThread) |
+ * | 4 | `DEBUG` `INFO` `WARN` `ERROR` | <code>\%p</code> | the level names LogViewPlus knows |
+ * | 5 | duration in ms, or `-` | <code>\%s{Duration}</code> | own column, sortable |
+ * | 6 | message | <code>\%m</code> | may contain spaces |
+ * | 7 | function | <code>\%c</code> | mapped to the logger column, so filtering by origin works |
+ * | 8 | `C:\Projects\MinFlyout\src\AppController.cpp(193)` | <code>\%S{Source}</code> | full path, so LogViewer can open the file |
+ * | 9 | detail, or `-` | <code>\%S{Detail}</code> | window titles contain spaces |
+ * | 10 | call stack in quotes, frames separated by CR | <code>\%S{Callstack}</code> | LogViewer shows it as a stack |
  *
  * \c tools/minflyout-sample.log holds ten representative lines - one per level
  * and one per overload - for the \e Testing tab, so the parser can be checked

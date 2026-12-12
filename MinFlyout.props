@@ -26,6 +26,9 @@
       <SDLCheck>true</SDLCheck>
       <!-- /utf-8 is mandatory: the sources contain UTF-8 literals (e.g. the check mark). -->
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <!-- /FC: __FILE__ is the full path; the log's LogSource column needs it so
+           LogViewer can open the source file. -->
+      <UseFullPaths>true</UseFullPaths>
       <PreprocessorDefinitions>UNICODE;_UNICODE;WIN32_LEAN_AND_MEAN;NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalIncludeDirectories>$(MinFlyoutRoot)src;$(MinFlyoutRoot)res;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
@@ -34,8 +37,9 @@
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <!-- ole32/uuid: SHGetKnownFolderPath and FOLDERID_RoamingAppData.
            comctl32: list view and tooltip of the About dialog.
+           dbghelp: symbols for the call stack column of the log.
            DPI and DWM functions are resolved by the code at run time. -->
-      <AdditionalDependencies>user32.lib;gdi32.lib;shell32.lib;advapi32.lib;ole32.lib;uuid.lib;comctl32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>user32.lib;gdi32.lib;shell32.lib;advapi32.lib;ole32.lib;uuid.lib;comctl32.lib;dbghelp.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
 

@@ -343,6 +343,7 @@ void HookThread::SetKeyNavigation(bool enabled, bool focused) {
 }
 
 DWORD WINAPI HookThread::ThreadMain(LPVOID param) {
+    log::NameCurrentThread(L"Hook");
     static_cast<HookThread*>(param)->Run();
     return 0;
 }

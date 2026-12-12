@@ -72,11 +72,14 @@ target_compile_definitions(minflyout PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEA
 # DPI, DWM and uxtheme (dark menu) functions are resolved at run time via
 # GetProcAddress.
 # comctl32: list view and tooltip of the About dialog.
-target_link_libraries(minflyout PRIVATE user32 gdi32 shell32 advapi32 ole32 uuid comctl32)
+# dbghelp: symbols for the call stack column of the log.
+target_link_libraries(minflyout PRIVATE user32 gdi32 shell32 advapi32 ole32 uuid comctl32 dbghelp)
 add_dependencies(minflyout version)
 
 if(MSVC)
-    target_compile_options(minflyout PRIVATE /W4 /permissive- /utf-8)
+    # /FC: __FILE__ is the full path, which the log's LogSource column needs so
+    # that LogViewer can open the source file.
+    target_compile_options(minflyout PRIVATE /W4 /permissive- /utf-8 /FC)
     # With MSVC the manifest tool binds in the manifest.
     target_sources(minflyout PRIVATE res/minflyout.manifest)
 else()

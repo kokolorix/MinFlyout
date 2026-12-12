@@ -24,7 +24,7 @@ namespace mfly {
  *   editors write a temporary file and rename it over the original, so the
  *   watched object is gone afterwards. The directory stays, and the entries
  *   are filtered by name - which is necessary anyway, since
- *   \c minflyout.log and \c minflyout-diagnosis.txt live in the same folder
+ *   \c MinFlyout.exe-Debug.log and \c minflyout-diagnosis.txt live in the same folder
  *   and are written by this very process.
  * - **Debounce.** One save produces several notifications (size, write time,
  *   rename). \ref kDebounceMs of silence must pass before the message goes
