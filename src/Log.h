@@ -132,8 +132,9 @@ bool OpenLogFolder(HWND owner);
 /**
  * \brief Describes a foreign window for the detail column.
  *
- * Produces something like \c "'Untitled - Notepad' [Notepad] pid 1234" - class
- * and title are what actually identify a window when reading a log.
+ * Produces something like \c "'Untitled - Notepad' [Notepad] notepad.exe pid 1234":
+ * title, class and the program of the window's process are what actually
+ * identify a window when reading a log.
  *
  * \param window Window to describe (may be invalid).
  * \return One-line description.

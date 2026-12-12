@@ -949,6 +949,35 @@ bool OpenLogFolder(HWND owner) {
     return !folder.empty() && Launch(owner, folder, std::wstring(), std::wstring());
 }
 
+namespace {
+
+/**
+ * \brief File name of the program behind a process, e.g. "notepad.exe".
+ *
+ * PROCESS_QUERY_LIMITED_INFORMATION is granted for elevated processes too;
+ * only protected ones (and a pid that has just ended) answer "?".
+ *
+ * \param pid Process id.
+ * \return The EXE's file name, or "?".
+ */
+std::wstring ProcessName(DWORD pid) {
+    if (pid == 0) return L"?";
+    HANDLE process = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process) return L"?";
+
+    wchar_t path[MAX_PATH] = {};
+    DWORD size = MAX_PATH;
+    const BOOL ok = ::QueryFullProcessImageNameW(process, 0, path, &size);
+    ::CloseHandle(process);
+    if (!ok) return L"?";
+
+    const std::wstring full(path, size);
+    const size_t slash = full.find_last_of(L"\\/");
+    return slash == std::wstring::npos ? full : full.substr(slash + 1);
+}
+
+}  // namespace
+
 std::wstring Describe(HWND window) {
     if (!window || !::IsWindow(window)) return L"(invalid window)";
 
@@ -963,7 +992,7 @@ std::wstring Describe(HWND window) {
 
     DWORD pid = 0;
     ::GetWindowThreadProcessId(window, &pid);
-    return dformat(L"'{}' [{}] pid {}", title, cls, pid);
+    return dformat(L"'{}' [{}] {} pid {}", title, cls, ProcessName(pid), pid);
 }
 
 Stopwatch::Stopwatch() {

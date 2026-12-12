@@ -660,7 +660,7 @@ the file starts with a header row naming the columns:
 
 ```
 Zeit                     Prozess           Thread       LogLevel  Duration(ms)  Message              Function            LogSource           Detail  Callstack
-2026-08-19 22:14:07.913  5312 (MinFlyout)  9284 (UI)    DEBUG  3         Minimize button detected 46x32  mfly::AppController::HandleMouseMove  C:\Projects\MinFlyout\src\AppController.cpp(193)  'Untitled - Notepad' [Notepad] pid 5312  "1  # minflyout.exe  mfly::AppController::HandleMouseMove  C:\...\AppController.cpp(193)␍2  # ..."
+2026-08-19 22:14:07.913  5312 (MinFlyout)  9284 (UI)    DEBUG  3         Minimize button detected 46x32  mfly::AppController::HandleMouseMove  C:\Projects\MinFlyout\src\AppController.cpp(193)  'Untitled - Notepad' [Notepad] notepad.exe pid 5312  "1  # minflyout.exe  mfly::AppController::HandleMouseMove  C:\...\AppController.cpp(193)␍2  # ..."
 ```
 
 * Compiled in when `_DEBUG` or `_RELEASE_WITH_DEBUG_LOG` is defined; otherwise the macros
@@ -692,7 +692,7 @@ Zeit                     Prozess           Thread       LogLevel  Duration(ms)  
   the `.log` association. The column names follow the ClipWatch spelling and the levels
   are `DEBUG`, `INFO`, `WARNING`, `ERROR`, so both programs' logs read the same.
 * `mfly::log::Stopwatch` feeds the duration column from the performance counter;
-  `mfly::log::Describe(hwnd)` renders a foreign window as `'title' [class] pid N`.
+  `mfly::log::Describe(hwnd)` renders a foreign window as `'title' [class] program.exe pid N`.
 * Nothing is logged from the hook callbacks or from the pre-test that runs on every throttled
   mouse move — that would drown the log and slow down the input path.
 * Every line has exactly ten columns and never leaves one empty (`-` stands in), so log
