@@ -1,0 +1,1779 @@
+/**
+ * \file SettingsWindow.cpp
+ * \ingroup ui
+ * \brief Implementation of the settings window.
+ *
+ * One window, no child controls: navigation, cards, switches and drop-downs
+ * are drawn with Direct2D and hit-tested by hand. Native child controls would
+ * not sit on the Mica backdrop - GDI knows no alpha, so they would punch
+ * opaque holes into it - and the WinUI ones need a dependency the MinGW build
+ * cannot carry. The one exception is the list of a drop-down, which is a
+ * popup menu: that is what Windows 11 itself draws as a rounded flyout, and
+ * the dark menu mode of DarkMode.h already covers it.
+ *
+ * All coordinates below are DIPs (1/96 inch); the render target is told the
+ * window's DPI, and mouse positions are converted on the way in.
+ */
+#include "SettingsWindow.h"
+
+#include <d2d1.h>
+#include <dwmapi.h>
+#include <dwrite.h>
+#include <windowsx.h>
+
+#include <algorithm>
+#include <cmath>
+#include <string>
+#include <vector>
+
+#include "Config.h"
+#include "DarkMode.h"
+#include "Hotkey.h"
+#include "JsonEdit.h"
+#include "Log.h"
+#include "resource.h"
+
+namespace mfly {
+namespace {
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+
+/// Owning pointer for a COM interface; enough for what this file needs.
+template <typename T>
+class Com {
+public:
+    Com() = default;
+    ~Com() { Reset(); }
+    Com(const Com&) = delete;
+    Com& operator=(const Com&) = delete;
+
+    T* operator->() const { return p_; }
+    T* get() const { return p_; }
+    explicit operator bool() const { return p_ != nullptr; }
+
+    /// Releases the current pointer and returns the slot for an out parameter.
+    T** put() {
+        Reset();
+        return &p_;
+    }
+
+    void Reset() {
+        if (p_) p_->Release();
+        p_ = nullptr;
+    }
+
+private:
+    T* p_ = nullptr;
+};
+
+/// Window class of the settings window.
+constexpr const wchar_t* kClassName = L"MinFlyoutSettings";
+
+/// Initial client size and the smallest one, in DIPs.
+constexpr float kInitialWidth = 1000.0f;
+constexpr float kInitialHeight = 720.0f;
+constexpr float kMinWidth = 680.0f;
+constexpr float kMinHeight = 460.0f;
+
+/** \name Layout, in DIPs, after the WinUI 3 Settings design
+ *  \{ */
+constexpr float kNavWidth = 296.0f;       ///< Width of the navigation pane.
+constexpr float kNavTop = 64.0f;          ///< First navigation item.
+constexpr float kNavItemHeight = 36.0f;   ///< Height of a navigation item.
+constexpr float kNavItemGap = 4.0f;       ///< Space between navigation items.
+constexpr float kNavMargin = 12.0f;       ///< Left and right inset of the items.
+constexpr float kContentPad = 40.0f;      ///< Left and right padding of the page.
+constexpr float kContentMaxWidth = 1000.0f;  ///< Cards do not grow past this.
+constexpr float kTitleTop = 20.0f;        ///< Top of the page title.
+constexpr float kTitleHeight = 44.0f;     ///< Height of the page title row.
+constexpr float kCardsTop = 84.0f;        ///< Top of the first card (before scrolling).
+constexpr float kCardHeight = 68.0f;      ///< Card with a description.
+constexpr float kCardHeightShort = 54.0f; ///< Card with a title only.
+constexpr float kCardGap = 4.0f;          ///< Space between cards.
+constexpr float kCardPad = 18.0f;         ///< Inner left and right padding of a card.
+constexpr float kHeaderGap = 30.0f;       ///< Space above a group heading.
+constexpr float kHeaderHeight = 30.0f;    ///< Height of a group heading.
+constexpr float kRadius = 4.0f;           ///< Corner radius of cards and controls.
+constexpr float kControlHeight = 32.0f;   ///< Height of drop-downs and buttons.
+constexpr float kToggleWidth = 40.0f;     ///< Toggle switch track.
+constexpr float kToggleHeight = 20.0f;
+constexpr float kWheelStep = 48.0f;       ///< Scroll distance of one wheel notch.
+/** \} */
+
+/// \c DWMWA_USE_IMMERSIVE_DARK_MODE; 19 before Windows 10 20H1.
+constexpr DWORD kDwmDarkMode = 20;
+constexpr DWORD kDwmDarkModeOld = 19;
+/// \c DWMWA_WINDOW_CORNER_PREFERENCE and \c DWMWCP_ROUND (Windows 11).
+constexpr DWORD kDwmCornerPreference = 33;
+constexpr DWORD kDwmCornerRound = 2;
+/// \c DWMWA_SYSTEMBACKDROP_TYPE and \c DWMSBT_MAINWINDOW (Mica), 22H2+.
+constexpr DWORD kDwmBackdropType = 38;
+constexpr DWORD kDwmBackdropMica = 2;
+/// First build with \c DWMWA_SYSTEMBACKDROP_TYPE.
+constexpr DWORD kBuildBackdrop = 22621;
+
+/// The real Windows build number (\c GetVersionEx lies without a manifest entry).
+DWORD WindowsBuild() {
+    using Fn = void(WINAPI*)(DWORD*, DWORD*, DWORD*);
+    HMODULE ntdll = ::GetModuleHandleW(L"ntdll.dll");
+    auto fn = ntdll ? reinterpret_cast<Fn>(reinterpret_cast<void*>(
+                          ::GetProcAddress(ntdll, "RtlGetNtVersionNumbers")))
+                    : nullptr;
+    if (!fn) return 0;
+    DWORD major = 0, minor = 0, build = 0;
+    fn(&major, &minor, &build);
+    return major >= 10 ? (build & 0x0FFFFFFF) : 0;
+}
+
+/// \return A colour from 0-255 components and an opacity 0-1.
+D2D1_COLOR_F Rgba(int r, int g, int b, float a = 1.0f) {
+    return D2D1::ColorF(r / 255.0f, g / 255.0f, b / 255.0f, a);
+}
+
+/// \return White or black at opacity \p a.
+D2D1_COLOR_F White(float a) { return Rgba(255, 255, 255, a); }
+D2D1_COLOR_F Black(float a) { return Rgba(0, 0, 0, a); }
+
+/// \return \p r shrunk by \p d on every side.
+D2D1_RECT_F Inset(const D2D1_RECT_F& r, float d) {
+    return D2D1::RectF(r.left + d, r.top + d, r.right - d, r.bottom - d);
+}
+
+/// \return \c true if \p pt lies in \p r.
+bool Contains(const D2D1_RECT_F& r, D2D1_POINT_2F pt) {
+    return pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom;
+}
+
+// ---------------------------------------------------------------------------
+// Theme
+// ---------------------------------------------------------------------------
+
+/**
+ * \brief The colours of one app mode.
+ *
+ * The values are the WinUI 3 theme resources (Fluent 2) the Settings app is
+ * drawn with: mostly white or black at a low opacity, so that the backdrop
+ * shows through and tints them.
+ */
+struct Theme {
+    bool dark = false;
+    D2D1_COLOR_F background;       ///< Solid background where there is no Mica.
+    D2D1_COLOR_F text;             ///< TextFillColorPrimary.
+    D2D1_COLOR_F textSecondary;    ///< TextFillColorSecondary.
+    D2D1_COLOR_F textDisabled;     ///< TextFillColorDisabled.
+    D2D1_COLOR_F card;             ///< CardBackgroundFillColorDefault.
+    D2D1_COLOR_F cardHover;        ///< Card under the pointer.
+    D2D1_COLOR_F cardStroke;       ///< CardStrokeColorDefault.
+    D2D1_COLOR_F control;          ///< ControlFillColorDefault.
+    D2D1_COLOR_F controlHover;     ///< ControlFillColorSecondary.
+    D2D1_COLOR_F controlPressed;   ///< ControlFillColorTertiary.
+    D2D1_COLOR_F controlStroke;    ///< ControlStrokeColorDefault.
+    D2D1_COLOR_F controlStrokeBottom;  ///< The darker bottom edge of a control.
+    D2D1_COLOR_F strongStroke;     ///< ControlStrongStrokeColorDefault (switch off).
+    D2D1_COLOR_F knobOff;          ///< Knob of a switch that is off.
+    D2D1_COLOR_F subtleHover;      ///< SubtleFillColorSecondary (navigation hover).
+    D2D1_COLOR_F subtleSelected;   ///< Selected navigation item.
+    D2D1_COLOR_F accent;           ///< Accent colour as WinUI uses it in this mode.
+    D2D1_COLOR_F accentHover;      ///< Accent under the pointer.
+    D2D1_COLOR_F onAccent;         ///< Text and knob on the accent.
+    D2D1_COLOR_F errorBack;        ///< InfoBar background, severity error.
+    D2D1_COLOR_F errorIcon;        ///< InfoBar icon, severity error.
+    D2D1_COLOR_F focus;            ///< Keyboard focus ring.
+};
+
+/**
+ * \brief Reads one entry of the accent palette Windows derives from the accent.
+ *
+ * \c AccentPalette holds eight RGBA entries: Light3, Light2, Light1, the
+ * accent itself, Dark1, Dark2, Dark3 and one unused.
+ */
+bool AccentPaletteEntry(int index, D2D1_COLOR_F& out) {
+    BYTE palette[32] = {};
+    DWORD size = sizeof(palette);
+    if (::RegGetValueW(HKEY_CURRENT_USER,
+                       L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent",
+                       L"AccentPalette", RRF_RT_REG_BINARY, nullptr, palette,
+                       &size) != ERROR_SUCCESS ||
+        size < 32) {
+        return false;
+    }
+    const BYTE* e = palette + index * 4;
+    out = Rgba(e[0], e[1], e[2]);
+    return true;
+}
+
+/// Builds the theme for the current app mode and accent colour.
+Theme MakeTheme(bool dark) {
+    Theme t;
+    t.dark = dark;
+    if (dark) {
+        t.background = Rgba(0x20, 0x20, 0x20);
+        t.text = White(1.0f);
+        t.textSecondary = White(0.786f);
+        t.textDisabled = White(0.3628f);
+        t.card = White(0.0512f);
+        t.cardHover = White(0.0837f);
+        t.cardStroke = Black(0.10f);
+        t.control = White(0.0605f);
+        t.controlHover = White(0.0837f);
+        t.controlPressed = White(0.0326f);
+        t.controlStroke = White(0.0698f);
+        t.controlStrokeBottom = White(0.0930f);
+        t.strongStroke = White(0.5442f);
+        t.knobOff = White(0.786f);
+        t.subtleHover = White(0.0419f);
+        t.subtleSelected = White(0.0605f);
+        t.accent = Rgba(0x60, 0xCD, 0xFF);  // default AccentLight2
+        AccentPaletteEntry(1, t.accent);
+        t.onAccent = Black(1.0f);
+        t.errorBack = Rgba(0x44, 0x27, 0x26);
+        t.errorIcon = Rgba(0xFF, 0x99, 0xA4);
+        t.focus = White(1.0f);
+    } else {
+        t.background = Rgba(0xF3, 0xF3, 0xF3);
+        t.text = Black(0.8956f);
+        t.textSecondary = Black(0.6063f);
+        t.textDisabled = Black(0.3614f);
+        t.card = White(0.70f);
+        t.cardHover = Rgba(0xF9, 0xF9, 0xF9, 0.50f);
+        t.cardStroke = Black(0.0578f);
+        t.control = White(0.70f);
+        t.controlHover = Rgba(0xF9, 0xF9, 0xF9, 0.50f);
+        t.controlPressed = Rgba(0xF9, 0xF9, 0xF9, 0.30f);
+        t.controlStroke = Black(0.0578f);
+        t.controlStrokeBottom = Black(0.1622f);
+        t.strongStroke = Black(0.4458f);
+        t.knobOff = Black(0.6063f);
+        t.subtleHover = Black(0.0241f);
+        t.subtleSelected = Black(0.0373f);
+        t.accent = Rgba(0x00, 0x5F, 0xB8);  // default AccentDark1
+        AccentPaletteEntry(4, t.accent);
+        t.onAccent = White(1.0f);
+        t.errorBack = Rgba(0xFD, 0xE7, 0xE9);
+        t.errorIcon = Rgba(0xC4, 0x2B, 0x1C);
+        t.focus = Black(0.8956f);
+    }
+    t.accentHover = t.accent;
+    t.accentHover.a = 0.9f;
+    return t;
+}
+
+/// \return \c true if Windows apps are set to dark (same source as DarkMode).
+bool AppsDark() { return darkmode::AppsUseDarkTheme(); }
+
+/// \return \c true while high contrast is on; then the system colours rule.
+bool HighContrast() {
+    HIGHCONTRASTW hc{};
+    hc.cbSize = sizeof(hc);
+    return ::SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0) &&
+           (hc.dwFlags & HCF_HIGHCONTRASTON) != 0;
+}
+
+// ---------------------------------------------------------------------------
+// The settings model
+// ---------------------------------------------------------------------------
+
+/// What a card holds on its right side.
+enum class Kind {
+    Header,  ///< Not a card: a group heading.
+    Toggle,  ///< On/off switch.
+    Choice,  ///< Drop-down with fixed options.
+    Hotkey,  ///< Records a key combination.
+    Action,  ///< A button that does something other than change a value.
+};
+
+/// One entry of a drop-down.
+struct Option {
+    std::wstring label;    ///< What the user sees.
+    std::wstring literal;  ///< What is written into the file.
+};
+
+/// Actions of \ref Kind::Action cards.
+enum class ActionId { None, OpenFile };
+
+/// One card (or heading) of a page.
+struct Item {
+    Kind kind = Kind::Toggle;
+    std::wstring title;
+    std::wstring description;
+    std::vector<std::wstring> path;  ///< Key path in the file.
+    std::vector<Option> options;     ///< Choice only; may gain a "custom" entry.
+    int master = -1;                 ///< Index of a toggle that has to be on for this one.
+    ActionId action = ActionId::None;
+    std::wstring button;             ///< Caption of an Action button.
+
+    // Current state.
+    bool on = false;                 ///< Toggle.
+    int selected = -1;               ///< Choice.
+    std::wstring hotkey;             ///< Hotkey, as the file spells it; empty = off.
+
+    // Layout of the last paint, in page coordinates (scrolling not applied).
+    D2D1_RECT_F card{};
+    D2D1_RECT_F control{};
+};
+
+/// A page of the navigation.
+struct Page {
+    std::wstring name;
+    wchar_t glyph = 0;               ///< Segoe Fluent Icons / MDL2 Assets code point.
+    std::vector<Item> items;
+};
+
+Item Header(const wchar_t* title) {
+    Item i;
+    i.kind = Kind::Header;
+    i.title = title;
+    return i;
+}
+
+Item Toggle(const wchar_t* title, const wchar_t* description,
+            std::vector<std::wstring> path, int master = -1) {
+    Item i;
+    i.kind = Kind::Toggle;
+    i.title = title;
+    i.description = description;
+    i.path = std::move(path);
+    i.master = master;
+    return i;
+}
+
+Item Choice(const wchar_t* title, const wchar_t* description, std::vector<std::wstring> path,
+            std::vector<Option> options, int master = -1) {
+    Item i;
+    i.kind = Kind::Choice;
+    i.title = title;
+    i.description = description;
+    i.path = std::move(path);
+    i.options = std::move(options);
+    i.master = master;
+    return i;
+}
+
+/// Options for a value in milliseconds.
+std::vector<Option> Millis(std::initializer_list<int> values, int defaultValue) {
+    std::vector<Option> out;
+    for (int v : values) {
+        std::wstring label = v == 0 ? std::wstring(L"Immediately")
+                                    : std::to_wstring(v) + L" ms";
+        if (v == defaultValue) label += L" (default)";
+        out.push_back({label, std::to_wstring(v)});
+    }
+    return out;
+}
+
+/**
+ * \brief Builds the pages.
+ *
+ * The \c master indices refer to the position of the master toggle within the
+ * same page, headings included.
+ */
+std::vector<Page> BuildPages() {
+    std::vector<Page> pages;
+
+    {
+        Page p{L"General", 0xE713, {}};
+        p.items.push_back(Header(L"Flyout"));
+        p.items.push_back(Choice(
+            L"Hover delay",
+            L"How long the pointer rests on the minimize button before the flyout opens",
+            {L"hoverDelayMs"}, Millis({150, 250, 350, 500, 750, 1000}, 350)));
+        p.items.push_back(Choice(
+            L"Close delay", L"Grace period before the flyout closes after the pointer leaves",
+            {L"closeGraceMs"}, Millis({100, 200, 260, 400, 600, 1000}, 260)));
+        p.items.push_back(Choice(
+            L"Size", L"Size of the flyout, on top of the scaling Windows already does",
+            {L"uiScale"},
+            {{L"75%", L"0.75"}, {L"100% (default)", L"1"}, {L"125%", L"1.25"},
+             {L"150%", L"1.5"}, {L"175%", L"1.75"}, {L"200%", L"2"},
+             {L"250%", L"2.5"}, {L"300%", L"3"}}));
+        p.items.push_back(Toggle(L"Show all monitors",
+                                 L"Offer every screen, so a window can be moved across monitors",
+                                 {L"showAllMonitors"}));
+        p.items.push_back(Toggle(L"Leave out the taskbar",
+                                 L"Zone percentages refer to the work area instead of the whole monitor",
+                                 {L"useWorkArea"}));
+        p.items.push_back(Toggle(L"Show built-in items",
+                                 L"Minimize, notification area and more below the layouts",
+                                 {L"showBuiltinItems"}));
+        p.items.push_back(Header(L"Keyboard"));
+        Item hotkey;
+        hotkey.kind = Kind::Hotkey;
+        hotkey.title = L"Open the flyout from the keyboard";
+        hotkey.description = L"Click the field and press the keys. Backspace turns it off, Esc cancels";
+        hotkey.path = {L"openHotkey"};
+        p.items.push_back(std::move(hotkey));
+        pages.push_back(std::move(p));
+    }
+    {
+        Page p{L"Window resizing", 0xE740, {}};
+        p.items.push_back(Toggle(L"Resize windows in steps",
+                                 L"Make a window a bit wider or taller without aiming at its border",
+                                 {L"resize", L"enabled"}));
+        p.items.push_back(Choice(L"Step size", L"How far one step moves an edge",
+                                 {L"resize", L"stepPx"},
+                                 {{L"5 px", L"5"}, {L"10 px (default)", L"10"}, {L"20 px", L"20"},
+                                  {L"25 px", L"25"}, {L"50 px", L"50"}, {L"100 px", L"100"}},
+                                 0));
+        p.items.push_back(Header(L"Ways to resize"));
+        p.items.push_back(Toggle(L"Click on the border",
+                                 L"Ctrl+click grows, Shift+click shrinks; with Alt only that edge moves",
+                                 {L"resize", L"borderModifiers"}, 0));
+        p.items.push_back(Toggle(L"Mouse wheel over the border",
+                                 L"The edge under the pointer follows the wheel",
+                                 {L"resize", L"wheel"}, 0));
+        p.items.push_back(Toggle(L"Pointer follows the edge",
+                                 L"The next click or notch lands on the border again",
+                                 {L"resize", L"followEdge"}, 0));
+        p.items.push_back(Toggle(L"Double click for full width",
+                                 L"Double clicking the left or right border stretches the window across the screen",
+                                 {L"resize", L"doubleClickMaximizes"}, 0));
+        p.items.push_back(Toggle(L"Keyboard shortcuts",
+                                 L"Ctrl+Alt+arrow keys; Ctrl+Alt+Shift+Right toggles the full width",
+                                 {L"resize", L"hotkeys"}, 0));
+        p.items.push_back(Toggle(L"Buttons in the flyout",
+                                 L"A row of resize buttons at the top of the flyout",
+                                 {L"resize", L"toolbar"}, 0));
+        pages.push_back(std::move(p));
+    }
+    {
+        Page p{L"Touch", 0xE7C9, {}};
+        p.items.push_back(Toggle(L"Drag windows into zones",
+                                 L"Rest the finger in the middle of the screen while dragging a window",
+                                 {L"touch", L"enabled"}));
+        p.items.push_back(Toggle(L"Also with the mouse",
+                                 L"Handy to try it out on a machine without a touchscreen",
+                                 {L"touch", L"alsoMouse"}, 0));
+        p.items.push_back(Choice(L"Wait before the zones unfold",
+                                 L"Too short and carrying a window across the screen opens them",
+                                 {L"touch", L"dwellMs"},
+                                 Millis({0, 150, 250, 400, 600, 1000}, 250), 0));
+        pages.push_back(std::move(p));
+    }
+    {
+        Page p{L"Advanced", 0xE90F, {}};
+        p.items.push_back(Choice(L"Find the minimize button",
+                                 L"Apps with their own title bar often only work with \"Automatic\"",
+                                 {L"buttonDetection"},
+                                 {{L"Automatic (default)", L"\"auto\""},
+                                  {L"Ask the window only", L"\"hittest\""},
+                                  {L"Always compute", L"\"computed\""}}));
+        p.items.push_back(Toggle(L"Reload when the file is saved",
+                                 L"Turn off if the file lives on a share that reports no changes",
+                                 {L"watchConfig"}));
+        p.items.push_back(Header(L"Troubleshooting"));
+        p.items.push_back(Toggle(L"Write the log to a file",
+                                 L"MinFlyout.exe-Debug.log next to the configuration file",
+                                 {L"logToFile"}));
+        p.items.push_back(Toggle(L"Trace the detection",
+                                 L"Log every step of finding the minimize button",
+                                 {L"traceDetection"}));
+        p.items.push_back(Header(L"Configuration file"));
+        Item open;
+        open.kind = Kind::Action;
+        open.title = L"Layouts and zones";
+        open.description = L"Edited in the configuration file, which also holds everything on these pages";
+        open.action = ActionId::OpenFile;
+        open.button = L"Open file";
+        p.items.push_back(std::move(open));
+        pages.push_back(std::move(p));
+    }
+    return pages;
+}
+
+/// \return The value behind \p path in \p c, as JSON text.
+std::wstring CurrentLiteral(const Config& c, const std::vector<std::wstring>& path) {
+    using json::NumberLiteral;
+    auto b = [](bool v) { return std::wstring(v ? L"true" : L"false"); };
+    auto n = [](double v) { return NumberLiteral(v); };
+
+    std::wstring key;
+    for (const std::wstring& part : path) {
+        if (!key.empty()) key += L'.';
+        key += part;
+    }
+
+    if (key == L"hoverDelayMs") return n(c.hoverDelayMs);
+    if (key == L"closeGraceMs") return n(c.closeGraceMs);
+    if (key == L"uiScale") return n(c.uiScale);
+    if (key == L"showAllMonitors") return b(c.showAllMonitors);
+    if (key == L"useWorkArea") return b(c.useWorkArea);
+    if (key == L"showBuiltinItems") return b(c.showBuiltinItems);
+    if (key == L"openHotkey") return json::Quote(c.openHotkey);
+    if (key == L"buttonDetection") return json::Quote(c.buttonDetection);
+    if (key == L"watchConfig") return b(c.watchConfig);
+    if (key == L"logToFile") return b(c.logToFile);
+    if (key == L"traceDetection") return b(c.traceDetection);
+    if (key == L"resize.enabled") return b(c.resize.enabled);
+    if (key == L"resize.stepPx") return n(c.resize.stepPx);
+    if (key == L"resize.borderModifiers") return b(c.resize.borderModifiers);
+    if (key == L"resize.wheel") return b(c.resize.wheel);
+    if (key == L"resize.followEdge") return b(c.resize.followEdge);
+    if (key == L"resize.doubleClickMaximizes") return b(c.resize.doubleClickMaximizes);
+    if (key == L"resize.hotkeys") return b(c.resize.hotkeys);
+    if (key == L"resize.toolbar") return b(c.resize.toolbar);
+    if (key == L"touch.enabled") return b(c.touch.enabled);
+    if (key == L"touch.alsoMouse") return b(c.touch.alsoMouse);
+    if (key == L"touch.dwellMs") return n(c.touch.dwellMs);
+    return std::wstring();
+}
+
+/// \return The text of a drop-down entry for a value none of the options has.
+std::wstring CustomLabel(const std::vector<std::wstring>& path, const std::wstring& literal) {
+    std::wstring value = literal;
+    if (!value.empty() && value.front() == L'"') value = value.substr(1, value.size() - 2);
+    const std::wstring& key = path.back();
+    if (key == L"uiScale") {
+        const double pct = std::wcstod(literal.c_str(), nullptr) * 100.0;
+        return json::NumberLiteral(pct, 0) + L"% (custom)";
+    }
+    if (key.size() > 2 && key.compare(key.size() - 2, 2, L"Ms") == 0) {
+        return value + L" ms (custom)";
+    }
+    if (key == L"stepPx") return value + L" px (custom)";
+    return value + L" (custom)";
+}
+
+// ---------------------------------------------------------------------------
+// The window
+// ---------------------------------------------------------------------------
+
+/// What the pointer or the keyboard focus is on.
+struct Target {
+    enum Type { None, Nav, Control, InfoButton } type = None;
+    int index = -1;
+
+    bool operator==(const Target& o) const { return type == o.type && index == o.index; }
+    bool operator!=(const Target& o) const { return !(*this == o); }
+};
+
+class SettingsWindow {
+public:
+    static SettingsWindow& Instance() {
+        static SettingsWindow window;
+        return window;
+    }
+
+    void Show(HINSTANCE instance, HWND controller);
+    void ConfigReloaded();
+
+private:
+    static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
+    LRESULT Handle(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
+
+    bool CreateDeviceIndependent();
+    bool CreateTarget();
+    void DiscardTarget();
+    IDWriteTextFormat* MakeFormat(const wchar_t* family, float size, DWRITE_FONT_WEIGHT weight,
+                                  bool trim);
+    std::wstring PickFamily(std::initializer_list<const wchar_t*> candidates) const;
+
+    void ApplyTheme();
+    void ApplyBackdrop();
+    void LoadValues();
+
+    void Layout();
+    void Paint();
+    void PaintNav();
+    void PaintPage();
+    void PaintCard(Item& item, bool enabled, const Target& self);
+    void PaintToggle(const Item& item, bool enabled, bool hover, bool pressed);
+    void PaintDropButton(const D2D1_RECT_F& r, const std::wstring& text, bool enabled,
+                         bool hover, bool pressed, bool active, bool chevron);
+    void PaintFocus(const D2D1_RECT_F& r, float radius);
+
+    void FillRound(const D2D1_RECT_F& r, float radius, const D2D1_COLOR_F& c);
+    void StrokeRound(const D2D1_RECT_F& r, float radius, const D2D1_COLOR_F& c, float width = 1.0f);
+    void Text(const std::wstring& s, IDWriteTextFormat* format, const D2D1_RECT_F& r,
+              const D2D1_COLOR_F& c);
+    float TextWidth(const std::wstring& s, IDWriteTextFormat* format);
+
+    D2D1_POINT_2F ToDip(LPARAM lParam) const;
+    Target HitTest(D2D1_POINT_2F pt) const;
+    bool IsEnabled(const Item& item) const;
+    void SetHover(const Target& t);
+    void Activate(const Target& t);
+    void SelectPage(int page);
+    void ScrollBy(float dy);
+    void ScrollIntoView(const Item& item);
+    std::vector<Target> FocusOrder() const;
+    void MoveFocus(bool forward);
+    bool OnKey(WPARAM vk, bool system);
+    void StopRecording(bool keepFocus);
+
+    void SetToggle(int index, bool on);
+    void ChooseFromMenu(int index);
+    void SetHotkey(int index, const std::wstring& text);
+    bool WriteValue(const Item& item, const std::wstring& literal);
+
+    void Invalidate() const {
+        if (hwnd_) ::InvalidateRect(hwnd_, nullptr, FALSE);
+    }
+
+    HINSTANCE instance_ = nullptr;
+    HWND controller_ = nullptr;
+    HWND hwnd_ = nullptr;
+    UINT dpi_ = 96;
+    bool mica_ = false;
+    Theme theme_;
+
+    Com<ID2D1Factory> d2d_;
+    Com<IDWriteFactory> dwrite_;
+    Com<ID2D1HwndRenderTarget> target_;
+    Com<ID2D1SolidColorBrush> brush_;
+    Com<IDWriteTextFormat> fmtTitle_;
+    Com<IDWriteTextFormat> fmtBody_;
+    Com<IDWriteTextFormat> fmtBodyStrong_;
+    Com<IDWriteTextFormat> fmtCaption_;
+    Com<IDWriteTextFormat> fmtIcon_;
+    Com<IDWriteTextFormat> fmtIconSmall_;
+    Com<IDWriteTextFormat> fmtAppName_;
+
+    std::vector<Page> pages_;
+    int page_ = 0;
+    float scroll_ = 0.0f;
+    float contentHeight_ = 0.0f;
+    D2D1_SIZE_F size_{};
+
+    Target hover_;
+    Target pressed_;
+    Target focus_;
+    bool focusVisible_ = false;
+    int recording_ = -1;           ///< Hotkey item that is recording, or -1.
+    bool trackingLeave_ = false;
+
+    std::wstring fileError_;       ///< The file does not parse; nothing can be written.
+    std::wstring writeError_;      ///< The last write failed.
+    std::wstring hint_;            ///< Short note under the hotkey field.
+    D2D1_RECT_F infoButton_{};     ///< "Open file" of the InfoBar, page coordinates.
+};
+
+void SettingsWindow::Show(HINSTANCE instance, HWND controller) {
+    if (hwnd_) {
+        if (::IsIconic(hwnd_)) ::ShowWindow(hwnd_, SW_RESTORE);
+        ::SetForegroundWindow(hwnd_);
+        return;
+    }
+    instance_ = instance;
+    controller_ = controller;
+
+    if (!CreateDeviceIndependent()) return;
+
+    static bool registered = false;
+    if (!registered) {
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.style = CS_HREDRAW | CS_VREDRAW;
+        wc.lpfnWndProc = &SettingsWindow::WndProc;
+        wc.hInstance = instance;
+        wc.hCursor = ::LoadCursorW(nullptr, IDC_ARROW);
+        wc.lpszClassName = kClassName;
+        wc.hIcon = static_cast<HICON>(::LoadImageW(instance, MAKEINTRESOURCEW(IDI_APPICON),
+                                                   IMAGE_ICON, 0, 0, LR_DEFAULTSIZE));
+        wc.hIconSm = static_cast<HICON>(::LoadImageW(
+            instance, MAKEINTRESOURCEW(IDI_APPICON), IMAGE_ICON,
+            ::GetSystemMetrics(SM_CXSMICON), ::GetSystemMetrics(SM_CYSMICON), 0));
+        if (!::RegisterClassExW(&wc)) {
+            WRITE_ERROR_LOG(L"Settings window class could not be registered",
+                            log::dformat(L"error {}", ::GetLastError()));
+            return;
+        }
+        registered = true;
+    }
+
+    pages_ = BuildPages();
+    page_ = 0;
+    scroll_ = 0.0f;
+    hover_ = pressed_ = focus_ = Target{};
+    focusVisible_ = false;
+    recording_ = -1;
+    LoadValues();
+
+    // Size for the screen the pointer is on, centred there - the tray icon
+    // was just clicked, so that is where the user is looking.
+    POINT pt{};
+    ::GetCursorPos(&pt);
+    const UINT dpi = DpiForPoint(pt);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    ::GetMonitorInfoW(::MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mi);
+    const RECT& work = mi.rcWork;
+
+    RECT frame{0, 0, MulDiv(static_cast<int>(kInitialWidth), dpi, 96),
+               MulDiv(static_cast<int>(kInitialHeight), dpi, 96)};
+    ::AdjustWindowRectEx(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0);
+    const int w = std::min<int>(frame.right - frame.left, work.right - work.left);
+    const int h = std::min<int>(frame.bottom - frame.top, work.bottom - work.top);
+
+    hwnd_ = ::CreateWindowExW(WS_EX_APPWINDOW, kClassName, L"MinFlyout Settings",
+                              WS_OVERLAPPEDWINDOW,
+                              work.left + std::max(0L, ((work.right - work.left) - w) / 2),
+                              work.top + std::max(0L, ((work.bottom - work.top) - h) / 2), w, h,
+                              nullptr, nullptr, instance, this);
+    if (!hwnd_) {
+        WRITE_ERROR_LOG(L"Settings window could not be created",
+                        log::dformat(L"error {}", ::GetLastError()));
+        return;
+    }
+
+    dpi_ = DpiForWindowCompat(hwnd_);
+    darkmode::AllowForWindow(hwnd_);  // the drop-down menus
+    ApplyBackdrop();
+    ApplyTheme();
+
+    ::ShowWindow(hwnd_, SW_SHOWNORMAL);
+    ::SetForegroundWindow(hwnd_);
+    WRITE_INFO_LOG(L"Settings window opened",
+                   log::dformat(L"{}, {}", mica_ ? L"Mica" : L"solid background",
+                                theme_.dark ? L"dark" : L"light"));
+}
+
+void SettingsWindow::ConfigReloaded() {
+    if (!hwnd_) return;
+    LoadValues();
+    Invalidate();
+}
+
+// --- Resources -------------------------------------------------------------
+
+bool SettingsWindow::CreateDeviceIndependent() {
+    if (d2d_ && dwrite_) return true;
+
+    HRESULT hr = ::D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory),
+                                     nullptr, reinterpret_cast<void**>(d2d_.put()));
+    if (SUCCEEDED(hr)) {
+        hr = ::DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                   reinterpret_cast<IUnknown**>(dwrite_.put()));
+    }
+    if (FAILED(hr)) {
+        WRITE_ERROR_LOG(L"Direct2D / DirectWrite not available, no settings window",
+                        log::dformat(L"hr 0x{:08X}", static_cast<unsigned>(hr)));
+        d2d_.Reset();
+        dwrite_.Reset();
+        return false;
+    }
+
+    // Windows 11 draws its UI in Segoe UI Variable and its icons from Segoe
+    // Fluent Icons; Windows 10 has Segoe UI and Segoe MDL2 Assets, with the
+    // same code points for the icons used here.
+    const std::wstring text = PickFamily({L"Segoe UI Variable Text", L"Segoe UI"});
+    const std::wstring display = PickFamily({L"Segoe UI Variable Display", L"Segoe UI"});
+    const std::wstring icons = PickFamily({L"Segoe Fluent Icons", L"Segoe MDL2 Assets"});
+
+    *fmtTitle_.put() = MakeFormat(display.c_str(), 28.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, true);
+    *fmtBody_.put() = MakeFormat(text.c_str(), 14.0f, DWRITE_FONT_WEIGHT_NORMAL, true);
+    *fmtBodyStrong_.put() = MakeFormat(text.c_str(), 14.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, true);
+    *fmtCaption_.put() = MakeFormat(text.c_str(), 12.0f, DWRITE_FONT_WEIGHT_NORMAL, true);
+    *fmtIcon_.put() = MakeFormat(icons.c_str(), 16.0f, DWRITE_FONT_WEIGHT_NORMAL, false);
+    *fmtIconSmall_.put() = MakeFormat(icons.c_str(), 12.0f, DWRITE_FONT_WEIGHT_NORMAL, false);
+    *fmtAppName_.put() = MakeFormat(text.c_str(), 12.0f, DWRITE_FONT_WEIGHT_NORMAL, true);
+
+    if (!fmtTitle_ || !fmtBody_ || !fmtBodyStrong_ || !fmtCaption_ || !fmtIcon_ ||
+        !fmtIconSmall_ || !fmtAppName_) {
+        WRITE_ERROR_LOG(L"Text formats for the settings window could not be created");
+        dwrite_.Reset();
+        return false;
+    }
+    return true;
+}
+
+std::wstring SettingsWindow::PickFamily(std::initializer_list<const wchar_t*> candidates) const {
+    Com<IDWriteFontCollection> fonts;
+    if (SUCCEEDED(dwrite_->GetSystemFontCollection(fonts.put(), FALSE))) {
+        for (const wchar_t* name : candidates) {
+            UINT32 index = 0;
+            BOOL exists = FALSE;
+            if (SUCCEEDED(fonts->FindFamilyName(name, &index, &exists)) && exists) return name;
+        }
+    }
+    return *(candidates.end() - 1);
+}
+
+IDWriteTextFormat* SettingsWindow::MakeFormat(const wchar_t* family, float size,
+                                              DWRITE_FONT_WEIGHT weight, bool trim) {
+    IDWriteTextFormat* format = nullptr;
+    if (FAILED(dwrite_->CreateTextFormat(family, nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
+                                         DWRITE_FONT_STRETCH_NORMAL, size, L"en-us",
+                                         &format))) {
+        return nullptr;
+    }
+    format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    if (trim) {
+        // Long descriptions end in an ellipsis instead of running under the control.
+        IDWriteInlineObject* ellipsis = nullptr;
+        if (SUCCEEDED(dwrite_->CreateEllipsisTrimmingSign(format, &ellipsis))) {
+            DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+            format->SetTrimming(&trimming, ellipsis);
+            ellipsis->Release();
+        }
+    }
+    return format;
+}
+
+bool SettingsWindow::CreateTarget() {
+    if (target_) return true;
+
+    RECT rc{};
+    ::GetClientRect(hwnd_, &rc);
+    const D2D1_SIZE_U pixels = D2D1::SizeU(static_cast<UINT32>(rc.right - rc.left),
+                                           static_cast<UINT32>(rc.bottom - rc.top));
+
+    // Premultiplied alpha: whatever stays transparent shows the Mica backdrop.
+    const D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_DEFAULT,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        static_cast<float>(dpi_), static_cast<float>(dpi_));
+    const HRESULT hr = d2d_->CreateHwndRenderTarget(
+        props, D2D1::HwndRenderTargetProperties(hwnd_, pixels), target_.put());
+    if (FAILED(hr)) {
+        WRITE_ERROR_LOG(L"Render target for the settings window failed",
+                        log::dformat(L"hr 0x{:08X}", static_cast<unsigned>(hr)));
+        return false;
+    }
+    // ClearType needs an opaque background to blend against; Mica is not one.
+    target_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    target_->CreateSolidColorBrush(theme_.text, brush_.put());
+    return static_cast<bool>(brush_);
+}
+
+void SettingsWindow::DiscardTarget() {
+    brush_.Reset();
+    target_.Reset();
+}
+
+// --- Theme -----------------------------------------------------------------
+
+void SettingsWindow::ApplyBackdrop() {
+    // Mica is a Windows 11 22H2 attribute; before that the window gets the
+    // solid background of the Settings app instead. Extending the frame is
+    // what lets the backdrop show through the transparent client pixels.
+    mica_ = false;
+    if (WindowsBuild() >= kBuildBackdrop && !HighContrast()) {
+        const DWORD type = kDwmBackdropMica;
+        if (SUCCEEDED(::DwmSetWindowAttribute(hwnd_, kDwmBackdropType, &type, sizeof(type)))) {
+            const MARGINS margins{-1, -1, -1, -1};
+            mica_ = SUCCEEDED(::DwmExtendFrameIntoClientArea(hwnd_, &margins));
+        }
+    }
+    const DWORD corner = kDwmCornerRound;
+    ::DwmSetWindowAttribute(hwnd_, kDwmCornerPreference, &corner, sizeof(corner));
+}
+
+void SettingsWindow::ApplyTheme() {
+    theme_ = MakeTheme(AppsDark() && !HighContrast());
+
+    // Title bar in the same mode as the client area.
+    const BOOL dark = theme_.dark ? TRUE : FALSE;
+    if (FAILED(::DwmSetWindowAttribute(hwnd_, kDwmDarkMode, &dark, sizeof(dark)))) {
+        ::DwmSetWindowAttribute(hwnd_, kDwmDarkModeOld, &dark, sizeof(dark));
+    }
+    Invalidate();
+}
+
+// --- Values ----------------------------------------------------------------
+
+void SettingsWindow::LoadValues() {
+    const Config& config = ConfigStore::Instance().current();
+    fileError_ = config.error;
+
+    for (Page& page : pages_) {
+        for (Item& item : page.items) {
+            if (item.path.empty()) continue;
+            const std::wstring literal = CurrentLiteral(config, item.path);
+            switch (item.kind) {
+            case Kind::Toggle:
+                item.on = literal == L"true";
+                break;
+            case Kind::Choice: {
+                // Drop the custom entry of an earlier value, then find the
+                // current one - or add it, so a value typed into the file is
+                // shown as it is rather than snapped to the nearest option.
+                item.options.erase(
+                    std::remove_if(item.options.begin(), item.options.end(),
+                                   [](const Option& o) {
+                                       return o.label.find(L"(custom)") != std::wstring::npos;
+                                   }),
+                    item.options.end());
+                item.selected = -1;
+                for (size_t i = 0; i < item.options.size(); ++i) {
+                    if (item.options[i].literal == literal) item.selected = static_cast<int>(i);
+                }
+                if (item.selected < 0 && !literal.empty()) {
+                    const double value = std::wcstod(literal.c_str(), nullptr);
+                    size_t at = item.options.size();
+                    for (size_t i = 0; i < item.options.size(); ++i) {
+                        if (std::wcstod(item.options[i].literal.c_str(), nullptr) > value) {
+                            at = i;
+                            break;
+                        }
+                    }
+                    if (literal.front() == L'"') at = item.options.size();
+                    item.options.insert(item.options.begin() + static_cast<std::ptrdiff_t>(at),
+                                        Option{CustomLabel(item.path, literal), literal});
+                    item.selected = static_cast<int>(at);
+                }
+                break;
+            }
+            case Kind::Hotkey:
+                item.hotkey = config.openHotkey;
+                break;
+            default:
+                break;
+            }
+        }
+    }
+}
+
+bool SettingsWindow::WriteValue(const Item& item, const std::wstring& literal) {
+    std::wstring error;
+    if (!ConfigStore::Instance().Write({ConfigEdit{item.path, literal}}, &error)) {
+        writeError_ = error;
+        WRITE_WARNING_LOG(L"Setting could not be written", error);
+        Invalidate();
+        return false;
+    }
+    writeError_.clear();
+    WRITE_INFO_LOG(L"Setting written", item.title + L" = " + literal);
+    if (controller_) ::PostMessageW(controller_, WM_MFLY_SETTINGS, 0, 0);
+    return true;
+}
+
+void SettingsWindow::SetToggle(int index, bool on) {
+    Item& item = pages_[page_].items[static_cast<size_t>(index)];
+    if (item.on == on) return;
+    if (WriteValue(item, on ? L"true" : L"false")) item.on = on;
+    Invalidate();
+}
+
+void SettingsWindow::ChooseFromMenu(int index) {
+    Item& item = pages_[page_].items[static_cast<size_t>(index)];
+    HMENU menu = ::CreatePopupMenu();
+    if (!menu) return;
+    for (size_t i = 0; i < item.options.size(); ++i) {
+        const bool checked = static_cast<int>(i) == item.selected;
+        ::AppendMenuW(menu, MF_STRING | (checked ? MF_CHECKED : 0),
+                      static_cast<UINT_PTR>(i + 1), item.options[i].label.c_str());
+        if (checked) {
+            MENUITEMINFOW mii{};
+            mii.cbSize = sizeof(mii);
+            mii.fMask = MIIM_FTYPE;
+            mii.fType = MFT_RADIOCHECK;
+            ::SetMenuItemInfoW(menu, static_cast<UINT>(i + 1), FALSE, &mii);
+        }
+    }
+
+    // Open below the drop-down, aligned to its left edge.
+    const float scale = dpi_ / 96.0f;
+    POINT pt{static_cast<LONG>(item.control.left * scale),
+             static_cast<LONG>((item.control.bottom - scroll_ + 2.0f) * scale)};
+    ::ClientToScreen(hwnd_, &pt);
+    TPMPARAMS params{};
+    params.cbSize = sizeof(params);
+    const UINT cmd = static_cast<UINT>(::TrackPopupMenuEx(
+        menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_NONOTIFY | TPM_VERPOSANIMATION,
+        pt.x, pt.y, hwnd_, &params));
+    ::DestroyMenu(menu);
+
+    pressed_ = Target{};
+    if (cmd == 0) {
+        Invalidate();
+        return;
+    }
+    const int chosen = static_cast<int>(cmd) - 1;
+    if (chosen != item.selected &&
+        WriteValue(item, item.options[static_cast<size_t>(chosen)].literal)) {
+        item.selected = chosen;
+    }
+    Invalidate();
+}
+
+void SettingsWindow::SetHotkey(int index, const std::wstring& text) {
+    Item& item = pages_[page_].items[static_cast<size_t>(index)];
+    if (text != item.hotkey && WriteValue(item, json::Quote(text))) item.hotkey = text;
+}
+
+void SettingsWindow::StopRecording(bool keepFocus) {
+    if (recording_ < 0) return;
+    recording_ = -1;
+    if (!keepFocus) hint_.clear();
+    Invalidate();
+}
+
+// --- Layout ----------------------------------------------------------------
+
+bool SettingsWindow::IsEnabled(const Item& item) const {
+    if (!fileError_.empty()) return item.kind == Kind::Action;
+    if (item.master < 0) return true;
+    const auto& items = pages_[page_].items;
+    return item.master < static_cast<int>(items.size()) && items[item.master].on;
+}
+
+void SettingsWindow::Layout() {
+    Page& page = pages_[page_];
+    const float left = kNavWidth + kContentPad - 16.0f;
+    const float right = std::min(size_.width - kContentPad, left + kContentMaxWidth);
+    float y = kCardsTop;
+
+    // The InfoBar, when there is something to report.
+    if (!fileError_.empty() || !writeError_.empty()) {
+        infoButton_ = D2D1::RectF(right - 16.0f - 96.0f, y + 14.0f, right - 16.0f, y + 14.0f + kControlHeight);
+        y += 60.0f + 12.0f;
+    } else {
+        infoButton_ = D2D1::RectF();
+    }
+
+    bool first = true;
+    for (Item& item : page.items) {
+        if (item.kind == Kind::Header) {
+            if (!first) y += kHeaderGap - kCardGap;
+            item.card = D2D1::RectF(left, y, right, y + kHeaderHeight);
+            y += kHeaderHeight;
+            first = false;
+            continue;
+        }
+        first = false;
+
+        const float h = item.description.empty() ? kCardHeightShort : kCardHeight;
+        item.card = D2D1::RectF(left, y, right, y + h);
+        const float cy = y + h / 2.0f;
+        const float cr = right - kCardPad;
+
+        switch (item.kind) {
+        case Kind::Toggle: {
+            // "On" / "Off" sits left of the switch, as in Windows Settings.
+            const float label = std::max(TextWidth(L"On", fmtBody_.get()),
+                                         TextWidth(L"Off", fmtBody_.get()));
+            item.control = D2D1::RectF(cr - kToggleWidth - 12.0f - label, cy - kControlHeight / 2,
+                                       cr, cy + kControlHeight / 2);
+            break;
+        }
+        case Kind::Choice: {
+            float widest = 0.0f;
+            for (const Option& o : item.options) {
+                widest = std::max(widest, TextWidth(o.label, fmtBody_.get()));
+            }
+            const float w = std::max(140.0f, widest + 12.0f + 8.0f + 12.0f + 12.0f);
+            item.control = D2D1::RectF(cr - w, cy - kControlHeight / 2, cr, cy + kControlHeight / 2);
+            break;
+        }
+        case Kind::Hotkey: {
+            const float w = std::max(200.0f, TextWidth(L"Press a key combination", fmtBody_.get()) + 24.0f);
+            item.control = D2D1::RectF(cr - w, cy - kControlHeight / 2, cr, cy + kControlHeight / 2);
+            break;
+        }
+        case Kind::Action: {
+            const float w = std::max(96.0f, TextWidth(item.button, fmtBody_.get()) + 24.0f);
+            item.control = D2D1::RectF(cr - w, cy - kControlHeight / 2, cr, cy + kControlHeight / 2);
+            break;
+        }
+        default:
+            break;
+        }
+        y += h + kCardGap;
+    }
+    contentHeight_ = y + 32.0f;
+    const float maxScroll = std::max(0.0f, contentHeight_ - size_.height);
+    scroll_ = std::clamp(scroll_, 0.0f, maxScroll);
+}
+
+// --- Painting --------------------------------------------------------------
+
+void SettingsWindow::FillRound(const D2D1_RECT_F& r, float radius, const D2D1_COLOR_F& c) {
+    brush_->SetColor(c);
+    target_->FillRoundedRectangle(D2D1::RoundedRect(r, radius, radius), brush_.get());
+}
+
+void SettingsWindow::StrokeRound(const D2D1_RECT_F& r, float radius, const D2D1_COLOR_F& c,
+                                 float width) {
+    brush_->SetColor(c);
+    // Half a pixel inwards, so a 1 DIP line stays inside the shape.
+    target_->DrawRoundedRectangle(D2D1::RoundedRect(Inset(r, width / 2.0f), radius, radius),
+                                  brush_.get(), width);
+}
+
+void SettingsWindow::Text(const std::wstring& s, IDWriteTextFormat* format,
+                          const D2D1_RECT_F& r, const D2D1_COLOR_F& c) {
+    brush_->SetColor(c);
+    target_->DrawText(s.c_str(), static_cast<UINT32>(s.size()), format, r, brush_.get(),
+                      D2D1_DRAW_TEXT_OPTIONS_CLIP);
+}
+
+float SettingsWindow::TextWidth(const std::wstring& s, IDWriteTextFormat* format) {
+    Com<IDWriteTextLayout> layout;
+    if (FAILED(dwrite_->CreateTextLayout(s.c_str(), static_cast<UINT32>(s.size()), format,
+                                         10000.0f, 100.0f, layout.put()))) {
+        return 0.0f;
+    }
+    DWRITE_TEXT_METRICS m{};
+    layout->GetMetrics(&m);
+    return std::ceil(m.widthIncludingTrailingWhitespace);
+}
+
+void SettingsWindow::PaintFocus(const D2D1_RECT_F& r, float radius) {
+    // The WinUI focus visual: a 2 DIP ring just outside the control.
+    StrokeRound(Inset(r, -3.0f), radius + 3.0f, theme_.focus, 2.0f);
+}
+
+void SettingsWindow::Paint() {
+    if (!CreateTarget()) return;
+
+    target_->BeginDraw();
+    target_->SetTransform(D2D1::Matrix3x2F::Identity());
+    target_->Clear(mica_ ? D2D1::ColorF(0, 0, 0, 0) : theme_.background);
+
+    size_ = target_->GetSize();
+    Layout();
+    PaintPage();
+    PaintNav();
+
+    const HRESULT hr = target_->EndDraw();
+    if (hr == static_cast<HRESULT>(D2DERR_RECREATE_TARGET)) {
+        DiscardTarget();
+        Invalidate();
+    }
+}
+
+void SettingsWindow::PaintNav() {
+    // App name in the corner, where Windows Settings shows the account.
+    Text(L"MinFlyout", fmtBodyStrong_.get(),
+         D2D1::RectF(kNavMargin + 16.0f, 14.0f, kNavWidth, 34.0f), theme_.text);
+    Text(L"Settings", fmtAppName_.get(), D2D1::RectF(kNavMargin + 16.0f, 32.0f, kNavWidth, 50.0f),
+         theme_.textSecondary);
+
+    for (size_t i = 0; i < pages_.size(); ++i) {
+        const float y = kNavTop + static_cast<float>(i) * (kNavItemHeight + kNavItemGap);
+        const D2D1_RECT_F r = D2D1::RectF(kNavMargin, y, kNavWidth - kNavMargin, y + kNavItemHeight);
+        const Target self{Target::Nav, static_cast<int>(i)};
+        const bool selected = static_cast<int>(i) == page_;
+
+        if (selected) {
+            FillRound(r, kRadius, hover_ == self ? theme_.subtleHover : theme_.subtleSelected);
+            // The accent pill on the left edge of the selected item.
+            FillRound(D2D1::RectF(r.left, y + 10.0f, r.left + 3.0f, y + kNavItemHeight - 10.0f),
+                      1.5f, theme_.accent);
+        } else if (pressed_ == self) {
+            FillRound(r, kRadius, theme_.subtleSelected);
+        } else if (hover_ == self) {
+            FillRound(r, kRadius, theme_.subtleHover);
+        }
+
+        const wchar_t glyph[2] = {pages_[i].glyph, 0};
+        Text(glyph, fmtIcon_.get(), D2D1::RectF(r.left + 16.0f, y, r.left + 36.0f, r.bottom),
+             theme_.text);
+        Text(pages_[i].name, fmtBody_.get(), D2D1::RectF(r.left + 48.0f, y, r.right - 8.0f, r.bottom),
+             theme_.text);
+
+        if (focusVisible_ && focus_ == self) PaintFocus(r, kRadius);
+    }
+}
+
+void SettingsWindow::PaintToggle(const Item& item, bool enabled, bool hover, bool pressed) {
+    const D2D1_RECT_F& c = item.control;
+    const float top = (c.top + c.bottom) / 2.0f - kToggleHeight / 2.0f - scroll_;
+    const D2D1_RECT_F track = D2D1::RectF(c.right - kToggleWidth, top, c.right, top + kToggleHeight);
+    const float r = kToggleHeight / 2.0f;
+
+    // "On" / "Off" right next to the switch, as in Windows Settings.
+    const std::wstring label = item.on ? L"On" : L"Off";
+    const float labelW = TextWidth(label, fmtBody_.get());
+    Text(label, fmtBody_.get(),
+         D2D1::RectF(track.left - 12.0f - labelW, c.top - scroll_, track.left - 12.0f + 1.0f,
+                     c.bottom - scroll_),
+         enabled ? theme_.text : theme_.textDisabled);
+
+    // The knob grows a little under the pointer and stretches towards the
+    // middle while pressed.
+    const bool live = enabled && (hover || pressed);
+    const float knobH = live ? 14.0f : 12.0f;
+    const float knobW = enabled && pressed ? 17.0f : knobH;
+    const float cy = top + r;
+
+    if (item.on) {
+        FillRound(track, r, enabled ? (hover ? theme_.accentHover : theme_.accent) : theme_.textDisabled);
+        const float right = track.right - r + knobH / 2.0f;
+        FillRound(D2D1::RectF(right - knobW, cy - knobH / 2.0f, right, cy + knobH / 2.0f),
+                  knobH / 2.0f, theme_.onAccent);
+    } else {
+        if (hover && enabled) FillRound(track, r, theme_.controlHover);
+        StrokeRound(track, r, enabled ? theme_.strongStroke : theme_.textDisabled);
+        const float left = track.left + r - knobH / 2.0f;
+        FillRound(D2D1::RectF(left, cy - knobH / 2.0f, left + knobW, cy + knobH / 2.0f),
+                  knobH / 2.0f, enabled ? theme_.knobOff : theme_.textDisabled);
+    }
+}
+
+void SettingsWindow::PaintDropButton(const D2D1_RECT_F& r, const std::wstring& text, bool enabled,
+                                     bool hover, bool pressed, bool active, bool chevron) {
+    const D2D1_COLOR_F fill = !enabled ? theme_.controlPressed
+                              : pressed ? theme_.controlPressed
+                              : hover   ? theme_.controlHover
+                                        : theme_.control;
+    FillRound(r, kRadius, fill);
+    StrokeRound(r, kRadius, theme_.controlStroke);
+    if (enabled && !pressed) {
+        // The slightly darker bottom edge that gives WinUI controls their depth.
+        target_->PushAxisAlignedClip(D2D1::RectF(r.left, r.bottom - 1.0f, r.right, r.bottom),
+                                     D2D1_ANTIALIAS_MODE_ALIASED);
+        StrokeRound(r, kRadius, theme_.controlStrokeBottom);
+        target_->PopAxisAlignedClip();
+    }
+    if (active) {
+        // Recording a hotkey: an accent underline, like a focused text box.
+        FillRound(D2D1::RectF(r.left + 1.0f, r.bottom - 2.0f, r.right - 1.0f, r.bottom), 1.0f,
+                  theme_.accent);
+    }
+
+    const D2D1_COLOR_F textColor = enabled ? (pressed ? theme_.textSecondary : theme_.text)
+                                           : theme_.textDisabled;
+    const float textRight = chevron ? r.right - 36.0f : r.right - 12.0f;
+    Text(text, fmtBody_.get(), D2D1::RectF(r.left + 12.0f, r.top, textRight, r.bottom), textColor);
+    if (chevron) {
+        Text(L"\xE70D", fmtIconSmall_.get(),
+             D2D1::RectF(r.right - 28.0f, r.top + (pressed ? 1.0f : 0.0f), r.right - 12.0f,
+                         r.bottom + (pressed ? 1.0f : 0.0f)),
+             enabled ? theme_.textSecondary : theme_.textDisabled);
+    }
+}
+
+void SettingsWindow::PaintCard(Item& item, bool enabled, const Target& self) {
+    const D2D1_RECT_F card = D2D1::RectF(item.card.left, item.card.top - scroll_, item.card.right,
+                                         item.card.bottom - scroll_);
+    const bool hover = hover_ == self;
+    const bool pressed = pressed_ == self;
+
+    FillRound(card, kRadius, theme_.card);
+    StrokeRound(card, kRadius, theme_.cardStroke);
+
+    const D2D1_RECT_F control = D2D1::RectF(item.control.left, item.control.top - scroll_,
+                                            item.control.right, item.control.bottom - scroll_);
+    const float textRight = control.left - 16.0f;
+    const D2D1_COLOR_F titleColor = enabled ? theme_.text : theme_.textDisabled;
+    const D2D1_COLOR_F descColor = enabled ? theme_.textSecondary : theme_.textDisabled;
+
+    if (item.description.empty()) {
+        Text(item.title, fmtBody_.get(),
+             D2D1::RectF(card.left + kCardPad, card.top, textRight, card.bottom), titleColor);
+    } else {
+        const float mid = (card.top + card.bottom) / 2.0f;
+        Text(item.title, fmtBody_.get(),
+             D2D1::RectF(card.left + kCardPad, mid - 20.0f, textRight, mid), titleColor);
+        Text(item.description, fmtCaption_.get(),
+             D2D1::RectF(card.left + kCardPad, mid, textRight, mid + 18.0f), descColor);
+    }
+
+    switch (item.kind) {
+    case Kind::Toggle:
+        PaintToggle(item, enabled, hover, pressed);
+        break;
+    case Kind::Choice: {
+        const std::wstring text =
+            item.selected >= 0 ? item.options[static_cast<size_t>(item.selected)].label : L"";
+        PaintDropButton(control, text, enabled, hover, pressed, false, true);
+        break;
+    }
+    case Kind::Hotkey: {
+        const bool recording = recording_ == self.index;
+        const std::wstring text = recording          ? std::wstring(L"Press a key combination")
+                                  : item.hotkey.empty() ? std::wstring(L"Off")
+                                                        : item.hotkey;
+        PaintDropButton(control, text, enabled, hover, pressed, recording, false);
+        if (recording || !hint_.empty()) {
+            // The note goes under the card's description line, right-aligned
+            // under the field, so the card does not have to grow.
+            const std::wstring note = hint_.empty() ? std::wstring(L"Esc cancels") : hint_;
+            const float w = TextWidth(note, fmtCaption_.get());
+            Text(note, fmtCaption_.get(),
+                 D2D1::RectF(control.right - w, control.bottom + 1.0f, control.right + 1.0f,
+                             card.bottom),
+                 hint_.empty() ? theme_.textSecondary : theme_.errorIcon);
+        }
+        break;
+    }
+    case Kind::Action:
+        PaintDropButton(control, item.button, enabled, hover, pressed, false, false);
+        break;
+    default:
+        break;
+    }
+
+    if (focusVisible_ && focus_ == self) {
+        if (item.kind == Kind::Toggle) {
+            const float top = (control.top + control.bottom) / 2.0f - kToggleHeight / 2.0f;
+            PaintFocus(D2D1::RectF(control.right - kToggleWidth, top, control.right,
+                                   top + kToggleHeight),
+                       kToggleHeight / 2.0f);
+        } else {
+            PaintFocus(control, kRadius);
+        }
+    }
+}
+
+void SettingsWindow::PaintPage() {
+    Page& page = pages_[page_];
+
+    // Title stays put; the cards scroll underneath it.
+    const float left = kNavWidth + kContentPad - 16.0f;
+    Text(page.name, fmtTitle_.get(),
+         D2D1::RectF(left, kTitleTop, size_.width - kContentPad, kTitleTop + kTitleHeight),
+         theme_.text);
+
+    const D2D1_RECT_F clip = D2D1::RectF(kNavWidth - 8.0f, kCardsTop - 12.0f, size_.width, size_.height);
+    target_->PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_ALIASED);
+
+    if (!fileError_.empty() || !writeError_.empty()) {
+        // InfoBar, severity error.
+        const float right = infoButton_.right + 16.0f;
+        const D2D1_RECT_F bar = D2D1::RectF(left, kCardsTop - scroll_, right, kCardsTop + 60.0f - scroll_);
+        FillRound(bar, kRadius, theme_.errorBack);
+        StrokeRound(bar, kRadius, theme_.cardStroke);
+        Text(L"\xEA39", fmtIcon_.get(),
+             D2D1::RectF(bar.left + 16.0f, bar.top, bar.left + 36.0f, bar.bottom), theme_.errorIcon);
+        const D2D1_RECT_F button = D2D1::RectF(infoButton_.left, infoButton_.top - scroll_,
+                                               infoButton_.right, infoButton_.bottom - scroll_);
+        const std::wstring title = fileError_.empty() ? L"The setting could not be saved"
+                                                      : L"The configuration file has an error";
+        const std::wstring detail = fileError_.empty() ? writeError_
+                                                       : fileError_ + L" - fix it in the file to change settings here.";
+        const float mid = (bar.top + bar.bottom) / 2.0f;
+        Text(title, fmtBodyStrong_.get(), D2D1::RectF(bar.left + 48.0f, mid - 20.0f, button.left - 12.0f, mid),
+             theme_.text);
+        Text(detail, fmtCaption_.get(), D2D1::RectF(bar.left + 48.0f, mid, button.left - 12.0f, mid + 18.0f),
+             theme_.text);
+        const Target self{Target::InfoButton, 0};
+        PaintDropButton(button, L"Open file", true, hover_ == self, pressed_ == self, false, false);
+        if (focusVisible_ && focus_ == self) PaintFocus(button, kRadius);
+    }
+
+    for (size_t i = 0; i < page.items.size(); ++i) {
+        Item& item = page.items[i];
+        if (item.card.bottom - scroll_ < clip.top || item.card.top - scroll_ > size_.height) continue;
+        if (item.kind == Kind::Header) {
+            Text(item.title, fmtBodyStrong_.get(),
+                 D2D1::RectF(item.card.left + 2.0f, item.card.top - scroll_, item.card.right,
+                             item.card.bottom - scroll_ - 4.0f),
+                 theme_.text);
+            continue;
+        }
+        PaintCard(item, IsEnabled(item), Target{Target::Control, static_cast<int>(i)});
+    }
+
+    target_->PopAxisAlignedClip();
+
+    // A thin scroll indicator when the page is taller than the window.
+    const float viewport = size_.height - kCardsTop;
+    const float range = contentHeight_ - kCardsTop;
+    if (range > viewport + 1.0f) {
+        const float trackTop = kCardsTop;
+        const float trackH = viewport - 8.0f;
+        const float thumbH = std::max(32.0f, trackH * viewport / range);
+        const float maxScroll = contentHeight_ - size_.height;
+        const float thumbTop = trackTop + (trackH - thumbH) * (scroll_ / maxScroll);
+        FillRound(D2D1::RectF(size_.width - 7.0f, thumbTop, size_.width - 4.0f, thumbTop + thumbH),
+                  1.5f, theme_.textSecondary);
+    }
+}
+
+// --- Input -----------------------------------------------------------------
+
+D2D1_POINT_2F SettingsWindow::ToDip(LPARAM lParam) const {
+    const float scale = 96.0f / static_cast<float>(dpi_);
+    return D2D1::Point2F(static_cast<float>(GET_X_LPARAM(lParam)) * scale,
+                         static_cast<float>(GET_Y_LPARAM(lParam)) * scale);
+}
+
+Target SettingsWindow::HitTest(D2D1_POINT_2F pt) const {
+    if (pt.x < kNavWidth) {
+        for (size_t i = 0; i < pages_.size(); ++i) {
+            const float y = kNavTop + static_cast<float>(i) * (kNavItemHeight + kNavItemGap);
+            if (Contains(D2D1::RectF(kNavMargin, y, kNavWidth - kNavMargin, y + kNavItemHeight), pt)) {
+                return Target{Target::Nav, static_cast<int>(i)};
+            }
+        }
+        return Target{};
+    }
+    if (pt.y < kCardsTop - 12.0f) return Target{};
+
+    const D2D1_POINT_2F page = D2D1::Point2F(pt.x, pt.y + scroll_);
+    if ((!fileError_.empty() || !writeError_.empty()) && Contains(infoButton_, page)) {
+        return Target{Target::InfoButton, 0};
+    }
+    const auto& items = pages_[page_].items;
+    for (size_t i = 0; i < items.size(); ++i) {
+        const Item& item = items[i];
+        if (item.kind == Kind::Header || !IsEnabled(item)) continue;
+        if (Contains(Inset(item.control, -2.0f), page)) {
+            return Target{Target::Control, static_cast<int>(i)};
+        }
+    }
+    return Target{};
+}
+
+void SettingsWindow::SetHover(const Target& t) {
+    if (t == hover_) return;
+    hover_ = t;
+    Invalidate();
+}
+
+void SettingsWindow::SelectPage(int page) {
+    if (page < 0 || page >= static_cast<int>(pages_.size())) return;
+    StopRecording(false);
+    hint_.clear();
+    if (page != page_) {
+        page_ = page;
+        scroll_ = 0.0f;
+    }
+    Invalidate();
+}
+
+void SettingsWindow::Activate(const Target& t) {
+    switch (t.type) {
+    case Target::Nav:
+        SelectPage(t.index);
+        break;
+    case Target::InfoButton:
+        ConfigStore::Instance().OpenInEditor();
+        break;
+    case Target::Control: {
+        Item& item = pages_[page_].items[static_cast<size_t>(t.index)];
+        if (!IsEnabled(item)) break;
+        switch (item.kind) {
+        case Kind::Toggle: SetToggle(t.index, !item.on); break;
+        case Kind::Choice: ChooseFromMenu(t.index); break;
+        case Kind::Hotkey:
+            if (recording_ == t.index) {
+                StopRecording(false);
+            } else {
+                recording_ = t.index;
+                hint_.clear();
+                focus_ = t;
+                Invalidate();
+            }
+            break;
+        case Kind::Action:
+            if (item.action == ActionId::OpenFile) ConfigStore::Instance().OpenInEditor();
+            break;
+        default:
+            break;
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+void SettingsWindow::ScrollBy(float dy) {
+    const float maxScroll = std::max(0.0f, contentHeight_ - size_.height);
+    const float next = std::clamp(scroll_ + dy, 0.0f, maxScroll);
+    if (next != scroll_) {
+        scroll_ = next;
+        Invalidate();
+    }
+}
+
+void SettingsWindow::ScrollIntoView(const Item& item) {
+    if (item.card.top - scroll_ < kCardsTop) {
+        ScrollBy(item.card.top - kCardsTop - scroll_);
+    } else if (item.card.bottom - scroll_ > size_.height - 8.0f) {
+        ScrollBy(item.card.bottom - (size_.height - 8.0f) - scroll_);
+    }
+}
+
+std::vector<Target> SettingsWindow::FocusOrder() const {
+    // Like NavigationView: the selected navigation item is one tab stop,
+    // the arrow keys move within the list; then every control of the page.
+    std::vector<Target> order;
+    order.push_back(Target{Target::Nav, page_});
+    if (!fileError_.empty() || !writeError_.empty()) order.push_back(Target{Target::InfoButton, 0});
+    const auto& items = pages_[page_].items;
+    for (size_t i = 0; i < items.size(); ++i) {
+        if (items[i].kind != Kind::Header && IsEnabled(items[i])) {
+            order.push_back(Target{Target::Control, static_cast<int>(i)});
+        }
+    }
+    return order;
+}
+
+void SettingsWindow::MoveFocus(bool forward) {
+    const std::vector<Target> order = FocusOrder();
+    if (order.empty()) return;
+    Target current = focus_;
+    if (current.type == Target::Nav) current.index = page_;
+    auto it = std::find(order.begin(), order.end(), current);
+    size_t pos = 0;
+    if (it == order.end()) {
+        pos = forward ? 0 : order.size() - 1;
+    } else {
+        const size_t at = static_cast<size_t>(it - order.begin());
+        pos = forward ? (at + 1) % order.size() : (at + order.size() - 1) % order.size();
+    }
+    focus_ = order[pos];
+    focusVisible_ = true;
+    if (focus_.type == Target::Control) {
+        ScrollIntoView(pages_[page_].items[static_cast<size_t>(focus_.index)]);
+    }
+    Invalidate();
+}
+
+bool SettingsWindow::OnKey(WPARAM vk, bool system) {
+    if (recording_ >= 0) {
+        const int index = recording_;
+        if (vk == VK_ESCAPE) {
+            StopRecording(true);
+            return true;
+        }
+        if (vk == VK_BACK || vk == VK_DELETE) {
+            StopRecording(true);
+            SetHotkey(index, L"");
+            return true;
+        }
+        if (vk == VK_CONTROL || vk == VK_MENU || vk == VK_SHIFT || vk == VK_LWIN ||
+            vk == VK_RWIN || vk == VK_LCONTROL || vk == VK_RCONTROL || vk == VK_LMENU ||
+            vk == VK_RMENU || vk == VK_LSHIFT || vk == VK_RSHIFT) {
+            return true;  // wait for the actual key
+        }
+
+        HotkeyChord chord;
+        chord.key = static_cast<unsigned>(vk);
+        if (::GetKeyState(VK_CONTROL) & 0x8000) chord.modifiers |= kHotkeyCtrl;
+        if (::GetKeyState(VK_MENU) & 0x8000) chord.modifiers |= kHotkeyAlt;
+        if (::GetKeyState(VK_SHIFT) & 0x8000) chord.modifiers |= kHotkeyShift;
+        if ((::GetKeyState(VK_LWIN) & 0x8000) || (::GetKeyState(VK_RWIN) & 0x8000)) {
+            chord.modifiers |= kHotkeyWin;
+        }
+
+        // Round trip through the parser: only what the file can say is accepted.
+        const std::wstring text = FormatHotkey(chord);
+        HotkeyChord parsed;
+        std::wstring error;
+        if (chord.modifiers == 0) {
+            hint_ = L"Add Ctrl, Alt, Shift or Win";
+        } else if (text.empty() || !ParseHotkey(text, parsed, &error) || !(parsed == chord)) {
+            hint_ = L"This key cannot be used";
+        } else {
+            hint_.clear();
+            StopRecording(true);
+            SetHotkey(index, text);
+        }
+        Invalidate();
+        return true;
+    }
+    if (system) return false;
+
+    switch (vk) {
+    case VK_TAB:
+        MoveFocus((::GetKeyState(VK_SHIFT) & 0x8000) == 0);
+        return true;
+    case VK_UP:
+    case VK_DOWN:
+        if (focus_.type == Target::Nav) {
+            const int next = page_ + (vk == VK_DOWN ? 1 : -1);
+            if (next >= 0 && next < static_cast<int>(pages_.size())) {
+                SelectPage(next);
+                focus_ = Target{Target::Nav, page_};
+                focusVisible_ = true;
+            }
+        } else {
+            MoveFocus(vk == VK_DOWN);
+        }
+        return true;
+    case VK_SPACE:
+    case VK_RETURN:
+        if (focus_.type != Target::None) {
+            focusVisible_ = true;
+            Activate(focus_);
+        }
+        return true;
+    case VK_PRIOR: ScrollBy(-(size_.height - kCardsTop) * 0.9f); return true;
+    case VK_NEXT:  ScrollBy((size_.height - kCardsTop) * 0.9f); return true;
+    case VK_HOME:  ScrollBy(-contentHeight_); return true;
+    case VK_END:   ScrollBy(contentHeight_); return true;
+    case VK_ESCAPE:
+        ::DestroyWindow(hwnd_);
+        return true;
+    default:
+        return false;
+    }
+}
+
+// --- Window procedure ------------------------------------------------------
+
+LRESULT CALLBACK SettingsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    SettingsWindow* self = nullptr;
+    if (msg == WM_NCCREATE) {
+        const auto* cs = reinterpret_cast<const CREATESTRUCTW*>(lParam);
+        self = static_cast<SettingsWindow*>(cs->lpCreateParams);
+        ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+        self->hwnd_ = hwnd;
+    } else {
+        self = reinterpret_cast<SettingsWindow*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    }
+    if (!self) return ::DefWindowProcW(hwnd, msg, wParam, lParam);
+    if (msg == WM_NCDESTROY) {
+        ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        return ::DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
+    return self->Handle(hwnd, msg, wParam, lParam);
+}
+
+LRESULT SettingsWindow::Handle(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        ::BeginPaint(hwnd_, &ps);
+        Paint();
+        ::EndPaint(hwnd_, &ps);
+        return 0;
+    }
+
+    case WM_ERASEBKGND:
+        return 1;  // Direct2D paints everything
+
+    case WM_SIZE:
+        if (target_) {
+            target_->Resize(D2D1::SizeU(LOWORD(lParam), HIWORD(lParam)));
+        }
+        Invalidate();
+        return 0;
+
+    case WM_GETMINMAXINFO: {
+        auto* info = reinterpret_cast<MINMAXINFO*>(lParam);
+        RECT frame{0, 0, MulDiv(static_cast<int>(kMinWidth), dpi_, 96),
+                   MulDiv(static_cast<int>(kMinHeight), dpi_, 96)};
+        ::AdjustWindowRectEx(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0);
+        info->ptMinTrackSize.x = frame.right - frame.left;
+        info->ptMinTrackSize.y = frame.bottom - frame.top;
+        return 0;
+    }
+
+    case WM_DPICHANGED: {
+        dpi_ = HIWORD(wParam);
+        if (target_) target_->SetDpi(static_cast<float>(dpi_), static_cast<float>(dpi_));
+        const auto* suggested = reinterpret_cast<const RECT*>(lParam);
+        ::SetWindowPos(hwnd_, nullptr, suggested->left, suggested->top,
+                       suggested->right - suggested->left, suggested->bottom - suggested->top,
+                       SWP_NOZORDER | SWP_NOACTIVATE);
+        Invalidate();
+        return 0;
+    }
+
+    case WM_SETTINGCHANGE:
+        // Light/dark app mode switched while the window is open.
+        if (lParam && ::lstrcmpiW(reinterpret_cast<const wchar_t*>(lParam), L"ImmersiveColorSet") == 0) {
+            ApplyTheme();
+        }
+        return 0;
+
+    case WM_THEMECHANGED:
+    case WM_SYSCOLORCHANGE:
+        // High contrast on or off: the backdrop goes or comes back.
+        ApplyBackdrop();
+        ApplyTheme();
+        return 0;
+
+    case WM_DWMCOLORIZATIONCOLORCHANGED:
+        ApplyTheme();  // new accent colour
+        return 0;
+
+    case WM_MOUSEMOVE: {
+        if (!trackingLeave_) {
+            TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd_, 0};
+            trackingLeave_ = ::TrackMouseEvent(&tme) != FALSE;
+        }
+        SetHover(HitTest(ToDip(lParam)));
+        return 0;
+    }
+
+    case WM_MOUSELEAVE:
+        trackingLeave_ = false;
+        SetHover(Target{});
+        return 0;
+
+    case WM_LBUTTONDOWN: {
+        const Target t = HitTest(ToDip(lParam));
+        if (recording_ >= 0 && !(t.type == Target::Control && t.index == recording_)) {
+            StopRecording(false);
+        }
+        focusVisible_ = false;
+        pressed_ = t;
+        if (t.type != Target::None) {
+            focus_ = t;
+            ::SetCapture(hwnd_);
+        }
+        Invalidate();
+        return 0;
+    }
+
+    case WM_LBUTTONUP: {
+        if (::GetCapture() == hwnd_) ::ReleaseCapture();
+        const Target t = HitTest(ToDip(lParam));
+        const Target was = pressed_;
+        pressed_ = Target{};
+        Invalidate();
+        if (t.type != Target::None && t == was) Activate(t);
+        return 0;
+    }
+
+    case WM_CAPTURECHANGED:
+        if (pressed_.type != Target::None) {
+            pressed_ = Target{};
+            Invalidate();
+        }
+        return 0;
+
+    case WM_MOUSEWHEEL:
+        ScrollBy(-static_cast<float>(GET_WHEEL_DELTA_WPARAM(wParam)) / WHEEL_DELTA * kWheelStep);
+        // The content moved under the pointer.
+        {
+            POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+            ::ScreenToClient(hwnd_, &pt);
+            SetHover(HitTest(ToDip(MAKELPARAM(pt.x, pt.y))));
+        }
+        return 0;
+
+    case WM_KEYDOWN:
+    case WM_SYSKEYDOWN:
+        if (OnKey(wParam, msg == WM_SYSKEYDOWN)) return 0;
+        break;
+
+    case WM_SYSCHAR:
+    case WM_CHAR:
+        // While recording, Alt+letter must not beep or open the system menu.
+        if (recording_ >= 0) return 0;
+        break;
+
+    case WM_KILLFOCUS:
+        StopRecording(false);
+        return 0;
+
+    case WM_GETDLGCODE:
+        return DLGC_WANTALLKEYS;
+
+    case WM_DESTROY:
+        DiscardTarget();
+        hwnd_ = nullptr;
+        recording_ = -1;
+        writeError_.clear();
+        hint_.clear();
+        WRITE_INFO_LOG(L"Settings window closed");
+        return 0;
+
+    default:
+        break;
+    }
+    return ::DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+}  // namespace
+
+void ShowSettingsWindow(HINSTANCE instance, HWND controller) {
+    SettingsWindow::Instance().Show(instance, controller);
+}
+
+void SettingsWindowConfigReloaded() {
+    SettingsWindow::Instance().ConfigReloaded();
+}
+
+}  // namespace mfly

@@ -17,6 +17,7 @@
 #include "Log.h"
 #include "Monitors.h"
 #include "SettingsBackup.h"
+#include "SettingsWindow.h"
 #include "TrayStash.h"
 #include "WindowSizer.h"
 #include "AboutDialog.h"
@@ -38,6 +39,7 @@ constexpr UINT kMenuOpenLog = 109;   ///< Menu command: open the log file.
 constexpr UINT kMenuOpenLogFolder = 110; ///< Menu command: show the log file in Explorer.
 constexpr UINT kMenuOpenFlyout = 112;    ///< Menu command: open the flyout for the active window.
 constexpr UINT kMenuAbout = 113;         ///< Menu command: About dialog.
+constexpr UINT kMenuSettings = 114;      ///< Menu command: settings window.
 constexpr UINT kMenuExit = 104;      ///< Menu command: exit.
 
 /// ID of the diagnosis hotkey (Ctrl+Alt+F12).
@@ -1488,7 +1490,7 @@ void AppController::SetPaused(bool paused) {
     WRITE_INFO_LOG(paused ? L"Detection paused" : L"Detection resumed");
 }
 
-void AppController::ReloadConfig() {
+void AppController::ReloadConfig(bool quiet) {
     const bool ok = ConfigStore::Instance().Reload();
     const Config& config = ConfigStore::Instance().current();
     log::SetFileLogging(config.logToFile);
@@ -1498,7 +1500,10 @@ void AppController::ReloadConfig() {
     ApplyWatchSetting();
     ApplyHotkeySetting();
 
-    if (ok) {
+    if (ok && quiet) {
+        WRITE_INFO_LOG(L"Configuration reloaded after a change in the settings window",
+                       config.path);
+    } else if (ok) {
         wchar_t text[128] = {};
         ::swprintf(text, ARRAYSIZE(text), L"Loaded %zu layouts.",
                    config.layouts.size());
@@ -1513,6 +1518,8 @@ void AppController::ReloadConfig() {
     // After the balloons above: a taken hotkey is the more useful news, and
     // the later balloon is the one that stays.
     ApplyOpenHotkey(/*report=*/true);
+
+    SettingsWindowConfigReloaded();
 }
 
 void AppController::ApplyWatchSetting() {
@@ -1561,6 +1568,7 @@ void AppController::ShowTrayMenu() {
     ::AppendMenuW(menu, MF_STRING | (TrayStash::Instance().empty() ? MF_GRAYED : 0),
                   kMenuRestoreAll, L"Restore all stashed windows");
     ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    ::AppendMenuW(menu, MF_STRING, kMenuSettings, L"Settings...");
     ::AppendMenuW(menu, MF_STRING, kMenuOpenConfig, L"Open configuration");
     ::AppendMenuW(menu, MF_STRING, kMenuReloadConfig, L"Reload configuration");
     ::AppendMenuW(menu, MF_STRING, kMenuCopyZone,
@@ -1603,7 +1611,7 @@ void AppController::ShowTrayMenu() {
     ::AppendMenuW(menu, MF_STRING, kMenuExit, L"Exit");
 
     // Drawn in bold, and it is what a double click on the icon triggers.
-    ::SetMenuDefaultItem(menu, kMenuOpenConfig, FALSE);
+    ::SetMenuDefaultItem(menu, kMenuSettings, FALSE);
 
     POINT pt{};
     ::GetCursorPos(&pt);
@@ -1729,8 +1737,16 @@ LRESULT AppController::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
 
     case WM_MFLY_CONFIG:
         // The watcher has debounced the save already; this is one message per
-        // save, not one per write.
-        ReloadConfig();
+        // save, not one per write. Shortly after a change from the settings
+        // window it is the echo of that change, already reloaded below.
+        ReloadConfig(::GetTickCount64() < quietReloadUntil_);
+        return 0;
+
+    case WM_MFLY_SETTINGS:
+        // The settings window wrote the file. Reload now rather than waiting
+        // for the watcher, which may be switched off; its echo stays quiet.
+        quietReloadUntil_ = ::GetTickCount64() + 2000;
+        ReloadConfig(/*quiet=*/true);
         return 0;
 
     case WM_MFLY_TRAY:
@@ -1741,7 +1757,7 @@ LRESULT AppController::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             } else if (event == WM_LBUTTONDBLCLK) {
                 // Double click is the default action of the icon - the same
                 // command the menu marks as default.
-                ConfigStore::Instance().OpenInEditor();
+                ShowSettingsWindow(instance_, hwnd_);
             }
         } else {
             TrayStash::Instance().OnTrayMessage(wParam, lParam);
@@ -1784,6 +1800,7 @@ LRESULT AppController::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         switch (LOWORD(wParam)) {
         case kMenuPause:        SetPaused(!paused_); return 0;
         case kMenuRestoreAll:   TrayStash::Instance().RestoreAll(); return 0;
+        case kMenuSettings:     ShowSettingsWindow(instance_, hwnd_); return 0;
         case kMenuOpenConfig:   ConfigStore::Instance().OpenInEditor(); return 0;
         case kMenuReloadConfig: ReloadConfig(); return 0;
         case kMenuOpenDiagnosis: OpenDiagnosisFile(); return 0;

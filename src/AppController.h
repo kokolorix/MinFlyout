@@ -539,8 +539,15 @@ private:
      * \ref mfly::ConfigWatcher has seen a save. The providers read the
      * configuration afresh on every open, so re-registering them is not
      * necessary.
+     *
+     * An open settings window is told afterwards, so it shows what is now in
+     * effect.
+     *
+     * \param quiet \c true leaves out the "Loaded n layouts" balloon - for the
+     *              reloads that follow a click in the settings window, where
+     *              a balloon per toggle would be noise. Errors still show.
      */
-    void ReloadConfig();
+    void ReloadConfig(bool quiet = false);
 
     /**
      * \brief Brings \ref watcher_ in line with Config::watchConfig.
@@ -658,6 +665,9 @@ private:
     int       watchdogStrikes_ = 0;         ///< Consecutive ticks without a report.
 
     bool     traceDetection_ = false;       ///< Resolved Config::traceDetection.
+    /// Until this tick, a reload the ConfigWatcher reports came from the
+    /// settings window and stays quiet; see \ref ReloadConfig.
+    ULONGLONG quietReloadUntil_ = 0;
     HWND     lastTraceWindow_ = nullptr;    ///< Window of the last trace line.
     const wchar_t* lastTraceGate_ = nullptr;///< Gate of the last trace line.
 

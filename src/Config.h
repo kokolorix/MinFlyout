@@ -248,6 +248,16 @@ struct Config {
 };
 
 /**
+ * \brief One value the settings window changes in the file.
+ *
+ * See \ref mfly::json::SetValue for how \ref path and \ref literal are read.
+ */
+struct ConfigEdit {
+    std::vector<std::wstring> path;  ///< Keys from the root down, e.g. {"resize", "stepPx"}.
+    std::wstring literal;            ///< New value as JSON text, e.g. \c true or \c 10.
+};
+
+/**
  * \brief Loads and holds the user configuration.
  *
  * On first start a commented template is created. If the file is malformed the
@@ -283,6 +293,23 @@ public:
      * Creates it beforehand if it is missing.
      */
     void OpenInEditor() const;
+
+    /**
+     * \brief Writes values into the configuration file.
+     *
+     * Only the characters of the changed values are touched; comments,
+     * layout and every other value stay exactly as the user left them (see
+     * \ref mfly::json::SetValue). A missing file is created from the template
+     * first. A file that does not parse is left alone and the parse error is
+     * returned instead.
+     *
+     * Does not reload: the caller does, or the ConfigWatcher sees the save.
+     *
+     * \param[in]  edits The changes, applied in order.
+     * \param[out] error Reason on failure; may be \c nullptr.
+     * \return \c true if the file was written.
+     */
+    bool Write(const std::vector<ConfigEdit>& edits, std::wstring* error) const;
 
 private:
     /**

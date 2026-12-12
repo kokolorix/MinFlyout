@@ -593,6 +593,28 @@ filtered by name (`MinFlyout.exe-Debug.log` lives in the same folder), and 300 m
 before the reload runs, so one save is one reload and not three. `"watchConfig": false` turns
 it off — worth knowing if `%APPDATA%` is redirected to a share that reports no changes.
 
+### The settings window
+
+*Settings...* in the tray menu (also a double click on the tray icon) opens a window built
+after the Windows 11 Settings app: pages on the left (*General*, *Window resizing*, *Touch*,
+*Advanced*), the settings as cards with toggle switches and drop-downs on the right, on the
+Mica backdrop from Windows 11 22H2 on and with a solid background before that. It follows the
+light or dark app mode and the accent colour, also when either is changed while it is open.
+
+The file stays the only place the settings live, and the window is just another way to edit
+it. Every change is written at once — there is no OK button, as in Windows Settings — and only
+the characters of that one value change: comments, indentation, key order and trailing commas
+stay as they were, and a key that is missing is appended next to its siblings. A file that does
+not parse is never written; the window shows the error and a button that opens the file.
+Values that none of the drop-down entries match, typed into the file by hand, appear as an
+extra *custom* entry instead of being snapped to the nearest one.
+
+Layouts and zones are not edited in the window; they stay in the file.
+
+The window is drawn with Direct2D and DirectWrite, which are part of Windows, so there is no
+WinUI or Windows App SDK dependency and MinGW builds it like the rest. The drop-down lists are
+popup menus, dark in dark mode through the same mechanism as the tray menu.
+
 ## Structure
 
 | File | Content |
@@ -611,6 +633,8 @@ it off — worth knowing if `%APPDATA%` is redirected to a share that reports no
 | `src/BuiltinProviders.cpp` | the two providers: core actions and window groups |
 | `src/Config.*` | loading/creating `config.jsonc`, schema, default values |
 | `src/AboutDialog.*` | the About dialog: version, commit, every key and gesture |
+| `src/SettingsWindow.*` | the Windows 11 style settings window, Direct2D on Mica |
+| `src/JsonEdit.*` | changes one value in the JSONC text, comments untouched; free of Windows dependencies |
 | `src/Hotkey.*` | `"Ctrl+Alt+Z"` to modifier mask and key code and back; free of Windows dependencies |
 | `src/ConfigWatcher.*` | watches the folder, debounces, posts one message per save |
 | `src/SettingsBackup.*` | the settings share and the Beyond Compare lookup, probed off the UI thread |
@@ -624,6 +648,7 @@ it off — worth knowing if `%APPDATA%` is redirected to a share that reports no
 | `tests/SelectorTest.cpp` | 33 checks for the monitor selectors |
 | `tests/GeometryTest.cpp` | 57 checks for the caption button arithmetic |
 | `tests/OverlayGeometryTest.cpp` | 31 checks for the overlay arithmetic |
+| `tests/JsonEditTest.cpp` | 23 checks for the in-place JSONC edits |
 | `docs/` | Doxygen main page, module groups, helper project `docs.vcxproj` |
 | `res/` | application icon (`minflyout.ico`, `icon.svg`), resource file, manifest |
 | `tools/build_icon.py` | generates the `.ico` from code – change motif or color here |
@@ -816,9 +841,9 @@ and dependency graphs.
   foreground window. See [Nudging a window wider](#nudging-a-window-wider).
 * **Ctrl+Alt+F11** copies the zone of the active window as one ready-to-paste configuration
   line; **Ctrl+Alt+F12** writes the detection diagnosis for the window under the cursor.
-* Tray icon: **double click reloads the configuration** (the default action, shown in bold in
+* Tray icon: **double click opens the settings window** (the default action, shown in bold in
   the menu). Right click opens the menu: *Paused*, *Restore all stashed windows*,
-  *Open configuration*, *Reload configuration*, *Copy zone of the active window*,
+  *Settings...*, *Open configuration*, *Reload configuration*, *Copy zone of the active window*,
   *Open flyout for the active window*,
   *Open diagnosis file*, *About MinFlyout*, *Exit* — plus *Back up configuration* and *Compare with the
   backup in Beyond Compare* where the settings share and the comparer are there, see
