@@ -660,7 +660,7 @@ the file starts with a header row naming the columns:
 
 ```
 Zeit                     Prozess           Thread       LogLevel  Duration(ms)  Message              Function            LogSource           Detail  Callstack
-2026-08-19 22:14:07.913  5312 (MinFlyout)  9284 (UI)    DEBUG  3         Minimize button detected 46x32  mfly::AppController::HandleMouseMove  C:\Projects\MinFlyout\src\AppController.cpp(193)  'Untitled - Notepad' [Notepad] notepad.exe pid 5312  "1  # minflyout.exe  mfly::AppController::HandleMouseMove  C:\...\AppController.cpp(193)␍2  # ..."
+2026-08-19 22:14:07.913  7744 (notepad)    9284 (UI)    DEBUG  3         Minimize button detected 46x32  mfly::AppController::HandleMouseMove  C:\Projects\MinFlyout\src\AppController.cpp(193)  'Untitled - Notepad' [Notepad] notepad.exe pid 5312  "1  # minflyout.exe  mfly::AppController::HandleMouseMove  C:\...\AppController.cpp(193)␍2  # ..."
 ```
 
 * Compiled in when `_DEBUG` or `_RELEASE_WITH_DEBUG_LOG` is defined; otherwise the macros
@@ -678,7 +678,10 @@ Zeit                     Prozess           Thread       LogLevel  Duration(ms)  
   disk. Switching `logToFile` off and `mfly::log::Shutdown()` at the end of `wWinMain` flush the
   queue before the thread ends. Should more than 20 000 lines pile up, further lines are
   dropped and a `WARNING` line says how many.
-* **Process and thread** as in ClipWatch: `5312 (MinFlyout)` and `9284 (UI)`. The threads are
+* **Process**: the program the operation acted on, `7744 (notepad)`, for every statement whose
+  detail is `mfly::log::Describe(hwnd)`; otherwise MinFlyout itself, `5312 (MinFlyout)`. So
+  LogViewer can filter the log by target program.
+* **Thread** as in ClipWatch: `9284 (UI)`. The threads are
   named with `mfly::log::NameCurrentThread` (UI, Hook, ConfigWatcher, SettingsProbe, Log writer),
   which also shows the names in the debugger.
 * **Call stack column** (file only), laid out like ClipWatch's: one frame per
@@ -692,7 +695,8 @@ Zeit                     Prozess           Thread       LogLevel  Duration(ms)  
   the `.log` association. The column names follow the ClipWatch spelling and the levels
   are `DEBUG`, `INFO`, `WARNING`, `ERROR`, so both programs' logs read the same.
 * `mfly::log::Stopwatch` feeds the duration column from the performance counter;
-  `mfly::log::Describe(hwnd)` renders a foreign window as `'title' [class] program.exe pid N`.
+  `mfly::log::Describe(hwnd)` renders a foreign window as `'title' [class]` for the detail column and
+  `pid (program)` for the process column.
 * Nothing is logged from the hook callbacks or from the pre-test that runs on every throttled
   mouse move — that would drown the log and slow down the input path.
 * Every line has exactly ten columns and never leaves one empty (`-` stands in), so log
@@ -713,7 +717,7 @@ is not part of a specifier — here the tab. The ten columns map like this:
 | # | Content | Specifier | Why |
 |---|---|---|---|
 | 1 | `2026-08-19 22:14:07.913` | `%d{yyyy-MM-dd HH:mm:ss.fff}` | `fff` matches exactly three digits |
-| 2 | `5312 (MinFlyout)` | `%S{Process}` | pid and program, as in ClipWatch; tells runs and merged logs apart |
+| 2 | `7744 (notepad)`, `5312 (MinFlyout)` | `%S{Process}` | the target window's process, otherwise MinFlyout's own |
 | 3 | `9284 (UI)`, `7716 (Hook)` | `%t` | thread id and name |
 | 4 | `DEBUG` `INFO` `WARNING` `ERROR` | `%p` | the level names LogViewPlus knows |
 | 5 | duration in ms, or `-` | `%s{Duration}` | own column, sortable |

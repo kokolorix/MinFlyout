@@ -25,7 +25,9 @@
  * time  process  thread  level  duration  message  function  file(line)  detail  callstack
  * ```
  *
- * The process column reads "1234 (MinFlyout)", the thread column "5678" or,
+ * The process column names the program an operation acted on - "7744 (notepad)"
+ * for a statement whose detail is \ref mfly::log::Describe, otherwise MinFlyout
+ * itself, "1234 (MinFlyout)". The thread column reads "5678" or,
  * for a thread named with \ref mfly::log::NameCurrentThread, "5678 (Hook)" -
  * the same spelling as ClipWatch.
  *
@@ -130,16 +132,28 @@ bool OpenLog(HWND owner);
 bool OpenLogFolder(HWND owner);
 
 /**
- * \brief Describes a foreign window for the detail column.
+ * \brief A foreign window as the log shows it: detail text plus process.
  *
- * Produces something like \c "'Untitled - Notepad' [Notepad] notepad.exe pid 1234":
- * title, class and the program of the window's process are what actually
- * identify a window when reading a log.
+ * Passed as the detail of a log statement, \c text goes into the Detail
+ * column and \c process into the Prozess column, so that column names the
+ * program the operation acted on.
+ */
+struct WindowDescription {
+    std::wstring text;     ///< "'Untitled - Notepad' [Notepad]" - title and class.
+    std::wstring process;  ///< "7744 (notepad)" - pid and program of the window.
+};
+
+/**
+ * \brief Describes a foreign window for the detail and process columns.
+ *
+ * Title and class are what identify a window when reading a log; the
+ * process (pid and program, "7744 (notepad)") goes into its own column,
+ * where LogViewer can filter and sort by it.
  *
  * \param window Window to describe (may be invalid).
- * \return One-line description.
+ * \return Description; pass it as the detail of a \c WRITE_*_LOG statement.
  */
-std::wstring Describe(HWND window);
+WindowDescription Describe(HWND window);
 
 /**
  * \brief Stopwatch for the duration overloads.
@@ -199,6 +213,24 @@ struct Writer {
      * \param durationMs Duration in milliseconds.
      */
     void operator()(std::wstring_view msg, std::wstring_view detail, int durationMs) const;
+
+    /**
+     * \brief Logs an operation on a foreign window.
+     *
+     * The Prozess column names the window's process instead of MinFlyout.
+     *
+     * \param msg    Message text.
+     * \param window The window, from \ref mfly::log::Describe.
+     */
+    void operator()(std::wstring_view msg, const WindowDescription& window) const;
+
+    /**
+     * \brief Logs an operation on a foreign window, with duration.
+     * \param msg        Message text.
+     * \param window     The window, from \ref mfly::log::Describe.
+     * \param durationMs Duration in milliseconds.
+     */
+    void operator()(std::wstring_view msg, const WindowDescription& window, int durationMs) const;
 };
 
 /**

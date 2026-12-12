@@ -978,8 +978,8 @@ std::wstring ProcessName(DWORD pid) {
 
 }  // namespace
 
-std::wstring Describe(HWND window) {
-    if (!window || !::IsWindow(window)) return L"(invalid window)";
+WindowDescription Describe(HWND window) {
+    if (!window || !::IsWindow(window)) return {L"(invalid window)", std::wstring()};
 
     wchar_t title[128] = {};
     wchar_t cls[64] = {};
@@ -992,7 +992,10 @@ std::wstring Describe(HWND window) {
 
     DWORD pid = 0;
     ::GetWindowThreadProcessId(window, &pid);
-    return dformat(L"'{}' [{}] {} pid {}", title, cls, ProcessName(pid), pid);
+    // "7744 (notepad)": the same form as MinFlyout's own process column
+    std::wstring name = ProcessName(pid);
+    if (const size_t dot = name.rfind(L'.'); dot != std::wstring::npos && dot > 0) name.erase(dot);
+    return {dformat(L"'{}' [{}]", title, cls), dformat(L"{} ({})", pid, name)};
 }
 
 Stopwatch::Stopwatch() {
@@ -1030,11 +1033,14 @@ constexpr const wchar_t* kEmpty = L"-";
  * \param duration   Duration column, already formatted.
  * \param msg        Message.
  * \param detail     Detail column.
+ * \param process    Process column; empty for MinFlyout's own process.
  */
 std::wstring Compose(const Writer& w, std::wstring_view duration,
-                     std::wstring_view msg, std::wstring_view detail) {
+                     std::wstring_view msg, std::wstring_view detail,
+                     std::wstring_view process = {}) {
     return dformat(L"{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}({})\t{}",
-                   Timestamp(), ProcessColumn(), ThreadColumn(), w.level, duration, msg,
+                   Timestamp(), process.empty() ? std::wstring_view(ProcessColumn()) : process,
+                   ThreadColumn(), w.level, duration, msg,
                    Widen(w.function), SourcePath(w.file), w.line, detail);
 }
 
@@ -1056,6 +1062,16 @@ MFLY_NOINLINE void Writer::operator()(std::wstring_view msg, std::wstring_view d
                         int durationMs) const {
     Submit(Compose(*this, std::to_wstring(durationMs), msg,
                    detail.empty() ? kEmpty : detail), 1);
+}
+
+MFLY_NOINLINE void Writer::operator()(std::wstring_view msg, const WindowDescription& window) const {
+    Submit(Compose(*this, kEmpty, msg, window.text.empty() ? kEmpty : window.text, window.process), 1);
+}
+
+MFLY_NOINLINE void Writer::operator()(std::wstring_view msg, const WindowDescription& window,
+                                      int durationMs) const {
+    Submit(Compose(*this, std::to_wstring(durationMs), msg,
+                   window.text.empty() ? kEmpty : window.text, window.process), 1);
 }
 
 }  // namespace mfly::log

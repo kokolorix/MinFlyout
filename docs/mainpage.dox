@@ -408,7 +408,7 @@
  * | # | Content | Specifier | Why |
  * |---|---|---|---|
  * | 1 | `2026-08-19 22:14:07.913` | <code>\%d{yyyy-MM-dd HH:mm:ss.fff}</code> | \c fff matches exactly three digits |
- * | 2 | `5312 (MinFlyout)` | <code>\%S{Process}</code> | pid and program, as in ClipWatch |
+ * | 2 | `7744 (notepad)` or `5312 (MinFlyout)` | <code>\%S{Process}</code> | the target window's process (\ref mfly::log::Describe), otherwise MinFlyout's own |
  * | 3 | `9284 (UI)`, `7716 (Hook)` | <code>\%t</code> | thread id and name (\ref mfly::log::NameCurrentThread) |
  * | 4 | `DEBUG` `INFO` `WARN` `ERROR` | <code>\%p</code> | the level names LogViewPlus knows |
  * | 5 | duration in ms, or `-` | <code>\%s{Duration}</code> | own column, sortable |
