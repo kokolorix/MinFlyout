@@ -374,7 +374,7 @@
  * arguments are discarded without being evaluated.
  *
  * Output goes to \c OutputDebugStringW, and with \c "logToFile": \c true also
- * to \c \%APPDATA%\\MinFlyout\\minflyout.log. Every line is tab separated, has
+ * to \c \%APPDATA%\\MinFlyout\\MinFlyout.exe-Debug.log. Every line is tab separated, has
  * exactly ten columns and never leaves one empty - \c "-" stands in:
  *
  * ```
@@ -394,7 +394,7 @@
  *
  * \subsection main_logviewplus Reading the log in LogViewPlus
  *
- * Parser \c DsvParser, file name pattern \c minflyout.log, \e "Is RegEx" off,
+ * Parser \c DsvParser, file name pattern \c MinFlyout.exe-Debug.log, \e "Is RegEx" off,
  * and these parser arguments - the separators are real tab characters:
  *
  * ```

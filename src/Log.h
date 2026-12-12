@@ -77,7 +77,7 @@ void writeDebugLog(const std::wstring& line);
  * \brief Switches file logging on or off.
  *
  * The file lives next to the configuration in
- * \c %APPDATA%\\MinFlyout\\minflyout.log and is rotated to \c .1 once it
+ * \c %APPDATA%\\MinFlyout\\MinFlyout.exe-Debug.log and is rotated to \c MinFlyout.exe-Debug1.log once it
  * exceeds eight megabytes. Switching on starts the background writer thread;
  * switching off writes out everything still queued and ends the thread.
  *

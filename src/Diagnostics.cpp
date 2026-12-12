@@ -178,7 +178,7 @@ std::wstring DiagnoseWindow(HWND window, POINT pt) {
                        LoggingCompiledIn()
                            ? L"compiled in"
                            : L"NOT compiled in - this is a release build without "
-                             L"_RELEASE_WITH_DEBUG_LOG, so minflyout.log stays empty");
+                             L"_RELEASE_WITH_DEBUG_LOG, so MinFlyout.exe-Debug.log stays empty");
 
     const Config& config = ConfigStore::Instance().current();
     out += std::format(L"  configuration    {}\r\n",

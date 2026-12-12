@@ -491,7 +491,7 @@ to `minflyout-diagnosis.txt` next to the configuration; a balloon confirms both.
 entry *Open diagnosis file* does the same and opens the file.
 
 This works in a plain release build. The `WRITE_*_LOG` macros do not: they are compiled in only
-with `_DEBUG` or `_RELEASE_WITH_DEBUG_LOG`, so `minflyout.log` stays empty in a release build no
+with `_DEBUG` or `_RELEASE_WITH_DEBUG_LOG`, so `MinFlyout.exe-Debug.log` stays empty in a release build no
 matter what `logToFile` says. The diagnosis reports which of the two cases you are in on its
 second line.
 
@@ -589,7 +589,7 @@ parse. *Reload configuration* in the tray menu still does the same by hand.
 
 The watch sits on the folder rather than on the file: editors that save by writing a
 temporary file and renaming it over the original would otherwise slip through. Entries are
-filtered by name (`minflyout.log` lives in the same folder), and 300 ms of silence must pass
+filtered by name (`MinFlyout.exe-Debug.log` lives in the same folder), and 300 ms of silence must pass
 before the reload runs, so one save is one reload and not three. `"watchConfig": false` turns
 it off — worth knowing if `%APPDATA%` is redirected to a share that reports no changes.
 
@@ -668,9 +668,9 @@ Zeit                     Prozess           Thread       LogLevel  Duration(ms)  
   the binary (≈100 KB smaller in the MinGW release build).
 * Output always goes to `OutputDebugStringW` (visible in DebugView or the VS output window).
   `"logToFile": true` in the configuration additionally writes
-  `%APPDATA%\MinFlyout\minflyout.log`, UTF-8 with BOM, rotated to `.log.1` at 8 MB.
+  `%APPDATA%\MinFlyout\MinFlyout.exe-Debug.log`, UTF-8 with BOM, rotated to `MinFlyout.exe-Debug1.log` at 8 MB.
   A file with a different header row (older versions without the call stack column) is
-  moved to `.log.1` when logging starts.
+  moved to `…-Debug1.log` when logging starts.
 * **The file is written by a background thread**, as in ClipWatch. A log statement writes the
   debugger output, captures its call stack (`RtlCaptureStackBackTrace`, 24 frames) and queues
   the line; the writer thread resolves the symbols with dbghelp, converts to UTF-8 and appends
@@ -700,7 +700,7 @@ Zeit                     Prozess           Thread       LogLevel  Duration(ms)  
 
 ### LogViewPlus
 
-Parser `DsvParser`, file name pattern `minflyout.log`, *Is RegEx* off, and these parser
+Parser `DsvParser`, file name pattern `MinFlyout.exe-Debug.log`, *Is RegEx* off, and these parser
 arguments — the separators are real tab characters:
 
 ```

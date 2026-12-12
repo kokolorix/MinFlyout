@@ -214,8 +214,30 @@ std::wstring ResolveFilePath() {
 
     path += L"\\MinFlyout";
     ::CreateDirectoryW(path.c_str(), nullptr);
-    path += L"\\minflyout.log";
+
+    // Named after the running EXE, spelled as on disk, like ClipWatch:
+    // "MinFlyout.exe-Debug.log". A renamed copy therefore gets its own file.
+    wchar_t exe[MAX_PATH] = {};
+    const DWORD length = ::GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    std::wstring name = (length > 0 && length < MAX_PATH) ? std::wstring(exe, length) : L"MinFlyout.exe";
+    if (const size_t slash = name.find_last_of(L"\\/"); slash != std::wstring::npos) name.erase(0, slash + 1);
+
+    path += L"\\" + name + L"-Debug.log";
     return path;
+}
+
+/**
+ * \brief Path of the previous log: "...-Debug.log" becomes "...-Debug1.log",
+ *        the spelling ClipWatch uses for its older runs.
+ * \param path Path of the current log file.
+ */
+std::wstring PreviousFilePath(const std::wstring& path) {
+    constexpr std::wstring_view kExtension = L".log";
+    if (path.size() > kExtension.size() &&
+        std::wstring_view(path).substr(path.size() - kExtension.size()) == kExtension) {
+        return path.substr(0, path.size() - kExtension.size()) + L"1" + std::wstring(kExtension);
+    }
+    return path + L".1";
 }
 
 /**
@@ -223,7 +245,7 @@ std::wstring ResolveFilePath() {
  *
  * The viewers take the first line as column names. A file written before the
  * header existed, or with fewer columns (before the call stack and the process),
- * would show the new lines under the wrong titles. It is renamed to ".1" like
+ * would show the new lines under the wrong titles. It is renamed to "...-Debug1.log" like
  * a rotated file and stays available there.
  *
  * Runs before the writer thread starts, so nothing else touches the file.
@@ -252,7 +274,7 @@ void RetireFileWithOtherHeader(const std::wstring& path) {
         return;
     }
 
-    const std::wstring previous = path + L".1";
+    const std::wstring previous = PreviousFilePath(path);
     ::DeleteFileW(previous.c_str());
     ::MoveFileW(path.c_str(), previous.c_str());
 }
@@ -356,7 +378,7 @@ public:
         if (bytes.empty()) return;
         if (file_ != INVALID_HANDLE_VALUE && Size() >= kMaxFileBytes) {
             Close();
-            const std::wstring previous = path_ + L".1";
+            const std::wstring previous = PreviousFilePath(path_);
             ::DeleteFileW(previous.c_str());
             ::MoveFileW(path_.c_str(), previous.c_str());
         }

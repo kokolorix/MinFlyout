@@ -74,7 +74,7 @@ constexpr const char* kTemplate =
     "  // \"where does the mouse movement die?\" - one line per change.\n"
     "  \"traceDetection\": false,\n"
     "\n"
-    "  // Write the debug log to minflyout.log next to this file. The log always\n"
+    "  // Write the debug log to MinFlyout.exe-Debug.log next to this file. The log always\n"
     "  // goes to the debugger output; this adds the file (rotated at 8 MB).\n"
     "  // Only has an effect in builds with logging compiled in.\n"
     "  \"logToFile\": false,\n"

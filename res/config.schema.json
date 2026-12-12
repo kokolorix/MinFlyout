@@ -162,7 +162,7 @@
     "logToFile": {
       "type": "boolean",
       "default": false,
-      "description": "Also write the debug log to minflyout.log next to this file. Only has an effect in builds with logging compiled in."
+      "description": "Also write the debug log to MinFlyout.exe-Debug.log next to this file. Only has an effect in builds with logging compiled in."
     },
     "watchConfig": {
       "type": "boolean",
