@@ -770,6 +770,8 @@ private:
     bool focusVisible_ = false;
     int recording_ = -1;           ///< Hotkey item that is recording, or -1.
     bool trackingLeave_ = false;
+    bool panning_ = false;        ///< A touch pan is scrolling the page.
+    LONG panLastY_ = 0;           ///< Last pan position, screen pixels.
 
     std::wstring fileError_;       ///< The file does not parse; nothing can be written.
     std::wstring writeError_;      ///< The last write failed.
@@ -893,6 +895,14 @@ void SettingsWindow::Show(HINSTANCE instance, HWND controller) {
 
     dpi_ = DpiForWindowCompat(hwnd_);
     darkmode::AllowForWindow(hwnd_);  // the drop-down menus
+
+    // A finger dragging up or down scrolls the page. Without this Windows
+    // only pans with a finger when the pan starts sideways first, and a
+    // custom-painted window without scroll bars gets no legacy scrolling.
+    GESTURECONFIG pan{GID_PAN,
+                      GC_PAN | GC_PAN_WITH_SINGLE_FINGER_VERTICALLY | GC_PAN_WITH_INERTIA,
+                      GC_PAN_WITH_SINGLE_FINGER_HORIZONTALLY | GC_PAN_WITH_GUTTER};
+    ::SetGestureConfig(hwnd_, 0, 1, &pan, sizeof(GESTURECONFIG));
     ApplyBackdrop();
     ApplyTheme();
 
@@ -3293,6 +3303,31 @@ LRESULT SettingsWindow::Handle(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
             Invalidate();
         }
         return 0;
+
+    case WM_GESTURE: {
+        GESTUREINFO gi{};
+        gi.cbSize = sizeof(gi);
+        const HGESTUREINFO handle = reinterpret_cast<HGESTUREINFO>(lParam);
+        if (!::GetGestureInfo(handle, &gi) || gi.dwID != GID_PAN) break;
+        if (gi.dwFlags & GF_BEGIN) {
+            panning_ = true;
+            panLastY_ = gi.ptsLocation.y;
+            // The finger that started the pan may have pressed something or
+            // touched a zone first; a scroll is not a click.
+            pressed_ = Target{};
+            clickZone_ = -1;
+            if (::GetCapture() == hwnd_) ::ReleaseCapture();
+            SetHover(Target{});
+        } else if (panning_) {
+            // Inertia keeps sending pan messages after the finger is gone.
+            const LONG dy = gi.ptsLocation.y - panLastY_;
+            panLastY_ = gi.ptsLocation.y;
+            if (dy != 0) ScrollBy(-static_cast<float>(dy) * 96.0f / static_cast<float>(dpi_));
+        }
+        if (gi.dwFlags & GF_END) panning_ = false;
+        ::CloseGestureInfoHandle(handle);
+        return 0;
+    }
 
     case WM_MOUSEWHEEL:
         ScrollBy(-static_cast<float>(GET_WHEEL_DELTA_WPARAM(wParam)) / WHEEL_DELTA * kWheelStep);
