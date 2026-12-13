@@ -587,7 +587,14 @@ std::wstring CustomLabel(const std::vector<std::wstring>& path, const std::wstri
 constexpr int kSetStride = 1000;
 
 /// Tools under the zone canvas, by Target::index.
-enum ToolId { kToolAdd, kToolSplitSide, kToolSplitStack, kToolRemove, kToolPreset, kToolCount };
+enum ToolId {
+    kToolAdd, kToolSplitSide, kToolSplitStack, kToolRemove, kToolPreset, kToolUndo, kToolCount
+};
+
+/// Width of the zone tree left of the preview.
+constexpr float kTreeWidth = 240.0f;
+/// Height of one row of the zone tree.
+constexpr float kTreeRow = 32.0f;
 
 /// Window class of the zone placement window.
 constexpr const wchar_t* kPlacerClass = L"MinFlyoutZonePlacer";
@@ -599,6 +606,7 @@ struct Target {
         // Layouts page; index = set * kSetStride + layout (or choice / tool).
         LayoutOpen, LayoutUp, LayoutDown, LayoutDelete, LayoutAdd,
         Back, NameBox, AllMonitors, MonitorToggle, Canvas, Tool, DeleteLayout,
+        TreeRow, ZoneForward, ZoneBackward, ZoneEdit,
     } type = None;
     int index = -1;
 
@@ -683,6 +691,7 @@ private:
     void PaintSwitch(const D2D1_RECT_F& control, bool on, bool enabled, bool hover, bool pressed);
     void PaintCardFrame(const D2D1_RECT_F& card, const std::wstring& title,
                         const std::wstring& description, float textRight, bool enabled);
+    void PaintZoneTree(const layoutedit::LayoutText& layout, float left, float right, float top);
     void PaintIconButton(const D2D1_RECT_F& r, wchar_t glyph, const Target& self,
                          bool enabled, bool armed);
     void AddRegion(const Target& t, const D2D1_RECT_F& r, bool focusable = true) {
@@ -698,7 +707,6 @@ private:
     void WriteLayouts(int set);
     void BuildMonitorChoices();
     float PreviewAspect(const layoutedit::LayoutText& layout) const;
-    bool ZoneEdgeAt(D2D1_POINT_2F page, size_t& zone, layoutedit::Edge& edge) const;
     bool PreviewAt(D2D1_POINT_2F page, size_t& preview) const;
     bool Applies(const layoutedit::LayoutText& layout, const MonitorEntry& monitor) const;
 
@@ -710,9 +718,10 @@ private:
     void UpdatePlacerReadout();
     void PaintPlacer();
     void CanvasDown(D2D1_POINT_2F page);
-    void CanvasDrag(D2D1_POINT_2F page);
-    void CanvasUp();
     void ChoosePreset();
+    void PushUndo();
+    void Undo();
+    size_t PlacerMonitor(const layoutedit::LayoutText& layout) const;
     void CommitName();
     bool OnNameKey(WPARAM vk);
     void OnNameChar(wchar_t c);
@@ -799,10 +808,8 @@ private:
     Target placeHover_, placePressed_;
     D2D1_RECT_F placeOk_{}, placeCancel_{};
     D2D1_RECT_F backRect_{};       ///< "Layouts" of the breadcrumb, window coordinates.
-    bool dragging_ = false;        ///< A line between zones is being dragged.
-    size_t dragZone_ = 0;
-    layoutedit::Edge dragEdge_ = layoutedit::Edge::Left;
-    std::vector<PercentRect> dragStart_;  ///< Zones when the drag began.
+    /// Zones of the layout in the editor before each change, newest last.
+    std::vector<std::vector<PercentRect>> undo_;
     bool nameEditing_ = false;     ///< The name box has the keyboard.
     std::wstring nameText_;        ///< Text in the name box.
     size_t caret_ = 0;             ///< Caret position in \ref nameText_.
@@ -1045,10 +1052,8 @@ void SettingsWindow::LoadValues() {
         return out;
     };
     monitors_ = EnumerateMonitors();
-    if (!dragging_) {
-        sets_[0] = convert(config.layouts);
-        sets_[1] = convert(config.touch.layouts);
-    }
+    sets_[0] = convert(config.layouts);
+    sets_[1] = convert(config.touch.layouts);
     if (editSet_ >= 0) {
         if (editIndex_ >= static_cast<int>(sets_[editSet_].size())) {
             CloseEditor();
@@ -1702,6 +1707,7 @@ void SettingsWindow::OpenEditor(int set, int index) {
     editSet_ = set;
     editIndex_ = index;
     selectedZone_ = 0;
+    undo_.clear();
     scroll_ = 0.0f;
     nameEditing_ = false;
     deleteArmed_ = Target{};
@@ -1715,7 +1721,7 @@ void SettingsWindow::CloseEditor() {
     if (editSet_ < 0) return;
     CommitName();
     editSet_ = editIndex_ = -1;
-    dragging_ = false;
+    undo_.clear();
     deleteArmed_ = Target{};
     scroll_ = 0.0f;
     focus_ = Target{};
@@ -1775,41 +1781,6 @@ void SettingsWindow::OnNameChar(wchar_t c) {
     Invalidate();
 }
 
-bool SettingsWindow::ZoneEdgeAt(D2D1_POINT_2F page, size_t& zone, layoutedit::Edge& edge) const {
-    const layoutedit::LayoutText* l = const_cast<SettingsWindow*>(this)->Editing();
-    if (!l) return false;
-    const float w = canvas_.right - canvas_.left;
-    const float h = canvas_.bottom - canvas_.top;
-    constexpr float kGrab = 6.0f;
-
-    for (size_t i = 0; i < l->zones.size(); ++i) {
-        const PercentRect& z = l->zones[i];
-        const float x0 = canvas_.left + static_cast<float>(z.left) / 100.0f * w;
-        const float x1 = canvas_.left + static_cast<float>(z.left + z.width) / 100.0f * w;
-        const float y0 = canvas_.top + static_cast<float>(z.top) / 100.0f * h;
-        const float y1 = canvas_.top + static_cast<float>(z.top + z.height) / 100.0f * h;
-        const bool inRows = page.y > y0 + 2.0f && page.y < y1 - 2.0f;
-        const bool inCols = page.x > x0 + 2.0f && page.x < x1 - 2.0f;
-
-        // The screen border is not a line between zones; leaving it out makes
-        // the inner lines easy to hit.
-        auto inner = [](double pos) { return pos > 0.5 && pos < 99.5; };
-        if (inRows && std::fabs(page.x - x1) <= kGrab && inner(z.left + z.width)) {
-            zone = i; edge = layoutedit::Edge::Right; return true;
-        }
-        if (inRows && std::fabs(page.x - x0) <= kGrab && inner(z.left)) {
-            zone = i; edge = layoutedit::Edge::Left; return true;
-        }
-        if (inCols && std::fabs(page.y - y1) <= kGrab && inner(z.top + z.height)) {
-            zone = i; edge = layoutedit::Edge::Bottom; return true;
-        }
-        if (inCols && std::fabs(page.y - y0) <= kGrab && inner(z.top)) {
-            zone = i; edge = layoutedit::Edge::Top; return true;
-        }
-    }
-    return false;
-}
-
 bool SettingsWindow::PreviewAt(D2D1_POINT_2F page, size_t& preview) const {
     for (size_t k = 0; k < previews_.size(); ++k) {
         if (previews_[k].applies && Contains(Inset(previews_[k].screen, -6.0f), page)) {
@@ -1827,30 +1798,16 @@ void SettingsWindow::CanvasDown(D2D1_POINT_2F page) {
     if (!l || !fileError_.empty() || !PreviewAt(page, k)) return;
     canvas_ = previews_[k].screen;
 
-    size_t zone = 0;
-    layoutedit::Edge edge{};
-    if (ZoneEdgeAt(page, zone, edge)) {
-        dragging_ = true;
-        dragZone_ = zone;
-        dragEdge_ = edge;
-        dragStart_ = l->zones;
-        selectedZone_ = static_cast<int>(zone);
-        Invalidate();
-        return;
-    }
-
-    // Otherwise the zone under the pointer, the smallest where zones overlap.
-    // It is selected now and opened in the placement window on release.
+    // The zone under the pointer - the front one where zones overlap, as
+    // drawn. It is selected now and opened in the placement window on
+    // release. Sizes only ever change through that window, with OK.
     const float w = canvas_.right - canvas_.left;
     const float h = canvas_.bottom - canvas_.top;
     const double px = (page.x - canvas_.left) / w * 100.0;
     const double py = (page.y - canvas_.top) / h * 100.0;
-    double best = 1e9;
     for (size_t i = 0; i < l->zones.size(); ++i) {
         const PercentRect& z = l->zones[i];
-        if (px >= z.left && px < z.left + z.width && py >= z.top && py < z.top + z.height &&
-            z.width * z.height < best) {
-            best = z.width * z.height;
+        if (px >= z.left && px < z.left + z.width && py >= z.top && py < z.top + z.height) {
             selectedZone_ = static_cast<int>(i);
             clickZone_ = static_cast<int>(i);
             clickMonitor_ = previews_[k].monitor;
@@ -1859,32 +1816,32 @@ void SettingsWindow::CanvasDown(D2D1_POINT_2F page) {
     Invalidate();
 }
 
-void SettingsWindow::CanvasDrag(D2D1_POINT_2F page) {
-    layoutedit::LayoutText* l = Editing();
-    if (!l || !dragging_) return;
-    const bool horizontal = layoutedit::Horizontal(dragEdge_);
-    const double pos = horizontal
-        ? (page.x - canvas_.left) / (canvas_.right - canvas_.left) * 100.0
-        : (page.y - canvas_.top) / (canvas_.bottom - canvas_.top) * 100.0;
-    std::vector<PercentRect> zones = dragStart_;
-    layoutedit::MoveEdge(zones, dragZone_, dragEdge_, layoutedit::Snap(pos));
-    l->zones = std::move(zones);
-    Invalidate();
+void SettingsWindow::PushUndo() {
+    if (const layoutedit::LayoutText* l = Editing()) {
+        undo_.push_back(l->zones);
+        if (undo_.size() > 50) undo_.erase(undo_.begin());
+    }
 }
 
-void SettingsWindow::CanvasUp() {
-    if (!dragging_) return;
-    dragging_ = false;
-    const layoutedit::LayoutText* l = Editing();
-    if (!l) return;
-    bool changed = l->zones.size() != dragStart_.size();
-    for (size_t i = 0; !changed && i < l->zones.size(); ++i) {
-        const PercentRect& a = l->zones[i];
-        const PercentRect& b = dragStart_[i];
-        changed = a.left != b.left || a.top != b.top || a.width != b.width || a.height != b.height;
+void SettingsWindow::Undo() {
+    layoutedit::LayoutText* l = Editing();
+    if (!l || undo_.empty()) return;
+    l->zones = std::move(undo_.back());
+    undo_.pop_back();
+    selectedZone_ = std::clamp(selectedZone_, 0, std::max(0, static_cast<int>(l->zones.size()) - 1));
+    WriteLayouts(editSet_);
+}
+
+size_t SettingsWindow::PlacerMonitor(const layoutedit::LayoutText& layout) const {
+    // The screen the settings window is on, if the layout is offered there;
+    // otherwise the first one it is offered on.
+    const HMONITOR here = ::MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+    size_t pick = monitors_.size();
+    for (size_t k = 0; k < monitors_.size(); ++k) {
+        if (!Applies(layout, monitors_[k])) continue;
+        if (pick == monitors_.size() || monitors_[k].handle == here) pick = k;
     }
-    if (changed) WriteLayouts(editSet_);
-    Invalidate();
+    return pick;
 }
 
 void SettingsWindow::ChoosePreset() {
@@ -1908,6 +1865,7 @@ void SettingsWindow::ChoosePreset() {
         Invalidate();
         return;
     }
+    PushUndo();
     l->zones = layoutedit::Preset(cmd - 1);
     selectedZone_ = 0;
     WriteLayouts(editSet_);
@@ -2007,27 +1965,58 @@ void SettingsWindow::ActivateLayouts(const Target& t) {
             bool changed = false;
             switch (t.index) {
             case kToolAdd: {
-                // On the screen the settings window is on, if the layout is
-                // offered there; otherwise on the first one it is offered on.
-                const HMONITOR here = ::MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
-                size_t pick = monitors_.size();
-                for (size_t k = 0; k < monitors_.size(); ++k) {
-                    if (!Applies(*l, monitors_[k])) continue;
-                    if (pick == monitors_.size() || monitors_[k].handle == here) pick = k;
-                }
+                const size_t pick = PlacerMonitor(*l);
                 if (pick < monitors_.size()) OpenPlacer(pick, -1);
                 break;
             }
-            case kToolSplitSide:  changed = layoutedit::Split(l->zones, z, true); break;
-            case kToolSplitStack: changed = layoutedit::Split(l->zones, z, false); break;
+            case kToolSplitSide:
+                PushUndo();
+                changed = layoutedit::Split(l->zones, z, true);
+                break;
+            case kToolSplitStack:
+                PushUndo();
+                changed = layoutedit::Split(l->zones, z, false);
+                break;
+            case kToolUndo:
+                Undo();
+                break;
             case kToolRemove:
+                PushUndo();
                 changed = layoutedit::Remove(l->zones, z);
                 selectedZone_ = std::min(selectedZone_, static_cast<int>(l->zones.size()) - 1);
                 break;
             case kToolPreset: ChoosePreset(); break;
             default: break;
             }
-            if (changed) WriteLayouts(editSet_);
+            if (changed) {
+                WriteLayouts(editSet_);
+            } else if (t.index != kToolUndo && t.index != kToolPreset && t.index != kToolAdd &&
+                       !undo_.empty()) {
+                undo_.pop_back();  // nothing happened, nothing to undo
+            }
+        }
+        break;
+    case Target::TreeRow:
+        selectedZone_ = index;
+        Invalidate();
+        break;
+    case Target::ZoneForward:
+    case Target::ZoneBackward:
+        if (layoutedit::LayoutText* l = Editing()) {
+            // Later in the list is drawn later, so it is in front.
+            const int other = index + (t.type == Target::ZoneForward ? 1 : -1);
+            if (index < 0 || other < 0 || other >= static_cast<int>(l->zones.size())) break;
+            PushUndo();
+            std::swap(l->zones[static_cast<size_t>(index)], l->zones[static_cast<size_t>(other)]);
+            selectedZone_ = other;
+            focus_ = Target{t.type, other};
+            WriteLayouts(editSet_);
+        }
+        break;
+    case Target::ZoneEdit:
+        if (const layoutedit::LayoutText* l = Editing()) {
+            const size_t pick = PlacerMonitor(*l);
+            if (pick < monitors_.size()) OpenPlacer(pick, index);
         }
         break;
     case Target::DeleteLayout:
@@ -2115,6 +2104,68 @@ void SettingsWindow::PaintZones(const D2D1_RECT_F& screen, const std::vector<Per
         }
     }
     target_->PopAxisAlignedClip();
+}
+
+
+void SettingsWindow::PaintZoneTree(const layoutedit::LayoutText& layout, float left, float right,
+                                   float top) {
+    // A tree like a layer panel: the layout as the root, its zones below it,
+    // front first. Order in the file is drawing order, so the last zone in
+    // the file is the top row.
+    float y = top;
+    const D2D1_RECT_F root = Shift(D2D1::RectF(left, y, right, y + kTreeRow));
+    Text(L"\xE70D", fmtIconSmall_.get(), D2D1::RectF(root.left + 6.0f, root.top, root.left + 22.0f, root.bottom),
+         theme_.textSecondary);
+    Text(layout.name, fmtBodyStrong_.get(), D2D1::RectF(root.left + 28.0f, root.top, root.right - 4.0f, root.bottom),
+         theme_.text);
+    y += kTreeRow;
+
+    const int n = static_cast<int>(layout.zones.size());
+    for (int row = 0; row < n; ++row) {
+        const int zi = n - 1 - row;
+        const PercentRect& z = layout.zones[static_cast<size_t>(zi)];
+        const D2D1_RECT_F r = D2D1::RectF(left, y, right, y + kTreeRow);
+        const Target self{Target::TreeRow, zi};
+        const bool selected = zi == selectedZone_;
+
+        // Buttons of the selected row: forward, backward, edit.
+        D2D1_RECT_F edit{}, back{}, fwd{};
+        if (selected) {
+            const float cy = y + kTreeRow / 2.0f;
+            edit = D2D1::RectF(right - 30.0f, cy - 14.0f, right - 2.0f, cy + 14.0f);
+            back = D2D1::RectF(edit.left - 30.0f, edit.top, edit.left - 2.0f, edit.bottom);
+            fwd = D2D1::RectF(back.left - 30.0f, edit.top, back.left - 2.0f, edit.bottom);
+            if (zi < n - 1) AddRegion(Target{Target::ZoneForward, zi}, fwd);
+            if (zi > 0) AddRegion(Target{Target::ZoneBackward, zi}, back);
+            AddRegion(Target{Target::ZoneEdit, zi}, edit);
+        }
+        AddRegion(self, r);
+
+        const D2D1_RECT_F rs = Shift(r);
+        if (selected) {
+            FillRound(rs, kRadius, theme_.subtleSelected);
+            FillRound(D2D1::RectF(rs.left, rs.top + 9.0f, rs.left + 3.0f, rs.bottom - 9.0f), 1.5f,
+                      theme_.accent);
+        } else if (hover_ == self) {
+            FillRound(rs, kRadius, theme_.subtleHover);
+        }
+        const float textRight = selected ? Shift(fwd).left - 4.0f : rs.right - 4.0f;
+        const std::wstring name = L"Zone " + std::to_wstring(zi + 1);
+        Text(name, fmtBody_.get(), D2D1::RectF(rs.left + 28.0f, rs.top, textRight, rs.bottom), theme_.text);
+        const float nameW = TextWidth(name, fmtBody_.get());
+        Text(json::NumberLiteral(z.width) + L" × " + json::NumberLiteral(z.height) + L" %",
+             fmtCaption_.get(), D2D1::RectF(rs.left + 28.0f + nameW + 10.0f, rs.top, textRight, rs.bottom),
+             theme_.textSecondary);
+        if (selected) {
+            PaintIconButton(Shift(fwd), 0xE70E, Target{Target::ZoneForward, zi}, zi < n - 1, false);
+            PaintIconButton(Shift(back), 0xE70D, Target{Target::ZoneBackward, zi}, zi > 0, false);
+            PaintIconButton(Shift(edit), 0xE70F, Target{Target::ZoneEdit, zi}, true, false);
+        }
+        if (focusVisible_ && focus_ == self) PaintFocus(rs, kRadius);
+        y += kTreeRow;
+    }
+    Text(L"Top of the list is in front", fmtCaption_.get(),
+         Shift(D2D1::RectF(left + 28.0f, y + 2.0f, right, y + 22.0f)), theme_.textSecondary);
 }
 
 void SettingsWindow::PaintLayouts() {
@@ -2248,7 +2299,132 @@ void SettingsWindow::PaintLayoutEditor(float left, float right, float& y) {
         y += h + kCardGap;
     };
 
+    // Zones first: they are what this page is opened for.
+    {
+        const float h = kCardHeightShort;
+        const D2D1_RECT_F card = D2D1::RectF(left, y, right, y + h);
+        const float cy = y + h / 2.0f;
+        static const wchar_t* kLabels[kToolCount] = {L"Add zone", L"Split left/right",
+                                                     L"Split top/bottom", L"Remove", L"Preset",
+                                                     L"Undo"};
+        float bx = left + kCardPad;
+        for (int k = 0; k < kToolCount; ++k) {
+            const float w = TextWidth(kLabels[k], fmtBody_.get()) + 24.0f + (k == kToolPreset ? 24.0f : 0.0f);
+            if (k == kToolUndo) {
+                // Undo on its own, at the right end.
+                toolRects_[k] = D2D1::RectF(right - kCardPad - w, cy - kControlHeight / 2,
+                                            right - kCardPad, cy + kControlHeight / 2);
+            } else {
+                toolRects_[k] = D2D1::RectF(bx, cy - kControlHeight / 2, bx + w, cy + kControlHeight / 2);
+                bx += w + 8.0f;
+            }
+        }
+        const bool canRemove = l.zones.size() > 1;
+        const bool canUndo = !undo_.empty();
+        for (int k = 0; k < kToolCount; ++k) {
+            if (k == kToolRemove && !canRemove) continue;
+            if (k == kToolUndo && !canUndo) continue;
+            AddRegion(Target{Target::Tool, k}, toolRects_[k]);
+        }
+        FillRound(Shift(card), kRadius, theme_.card);
+        StrokeRound(Shift(card), kRadius, theme_.cardStroke);
+        for (int k = 0; k < kToolCount; ++k) {
+            const Target t{Target::Tool, k};
+            const D2D1_RECT_F r = Shift(toolRects_[k]);
+            const bool enabled = (k != kToolRemove || canRemove) && (k != kToolUndo || canUndo);
+            PaintDropButton(r, kLabels[k], enabled, hover_ == t, pressed_ == t, false, k == kToolPreset);
+            if (focusVisible_ && focus_ == t) PaintFocus(r, kRadius);
+        }
+        y += h + kCardGap;
+    }
+    {
+        // The preview: every screen in its real arrangement, as the flyout
+        // shows them, with the zones on each screen the layout is offered on.
+        previews_.clear();
+        const bool work = ConfigStore::Instance().current().useWorkArea;
+        RECT bounds{};
+        for (const MonitorEntry& m : monitors_) {
+            if (bounds.right <= bounds.left) {
+                bounds = m.rect;
+            } else {
+                ::UnionRect(&bounds, &bounds, &m.rect);
+            }
+        }
+        const float bw = static_cast<float>(std::max(1L, bounds.right - bounds.left));
+        const float bh = static_cast<float>(std::max(1L, bounds.bottom - bounds.top));
+        const float treeRight = left + kCardPad + kTreeWidth;
+        const float availW = right - kCardPad - treeRight - 16.0f;
+        const float scale = std::min(availW / bw, 420.0f / bh);
+        const float w = bw * scale;
+        const float h = bh * scale;
+        const float treeH = kTreeRow * static_cast<float>(l.zones.size() + 1) + 24.0f;
+        const float cardH = std::max(h, treeH) + 2.0f * kCardPad + 26.0f;
+        const D2D1_RECT_F card = D2D1::RectF(left, y, right, y + cardH);
+        const float ox = treeRight + 16.0f + (availW - w) / 2.0f;
+        const float oy = y + kCardPad;
+        auto map = [&](const RECT& r) {
+            return D2D1::RectF(ox + static_cast<float>(r.left - bounds.left) * scale + 3.0f,
+                               oy + static_cast<float>(r.top - bounds.top) * scale + 3.0f,
+                               ox + static_cast<float>(r.right - bounds.left) * scale - 3.0f,
+                               oy + static_cast<float>(r.bottom - bounds.top) * scale - 3.0f);
+        };
+        for (size_t k = 0; k < monitors_.size(); ++k) {
+            Preview p;
+            p.monitor = k;
+            p.frame = map(monitors_[k].rect);
+            p.screen = map(monitors_[k].area(work));
+            p.applies = Applies(l, monitors_[k]);
+            previews_.push_back(p);
+            if (p.applies) {
+                AddRegion(Target{Target::Canvas, static_cast<int>(k)}, Inset(p.screen, -6.0f), false);
+            }
+        }
+
+        const D2D1_RECT_F cs = Shift(card);
+        FillRound(cs, kRadius, theme_.card);
+        StrokeRound(cs, kRadius, theme_.cardStroke);
+        PaintZoneTree(l, left + kCardPad, treeRight, y + kCardPad);
+        for (const Preview& p : previews_) {
+            const MonitorEntry& m = monitors_[p.monitor];
+            const D2D1_RECT_F frame = Shift(p.frame);
+            StrokeRound(frame, 3.0f, theme_.controlStrokeBottom);
+            if (p.applies) {
+                PaintZones(Shift(p.screen), l.zones, selectedZone_, true);
+            } else {
+                FillRound(frame, 3.0f, theme_.dark ? White(0.02f) : Black(0.02f));
+                const std::wstring note = L"Not offered here";
+                const float tw = TextWidth(note, fmtCaption_.get());
+                const float cx = (frame.left + frame.right) / 2.0f;
+                const float cy = (frame.top + frame.bottom) / 2.0f;
+                Text(note, fmtCaption_.get(),
+                     D2D1::RectF(cx - tw / 2.0f, cy - 9.0f, cx + tw / 2.0f + 1.0f, cy + 9.0f),
+                     theme_.textDisabled);
+            }
+            // Screen number and device in the corner, as in the flyout caption.
+            Text(std::to_wstring(m.index) + L"  " + m.shortDevice(), fmtCaption_.get(),
+                 D2D1::RectF(frame.left + 6.0f, frame.bottom - 20.0f, frame.right - 6.0f,
+                             frame.bottom - 2.0f),
+                 theme_.textSecondary);
+        }
+
+        std::wstring readout =
+            L"Click a zone to place it with a window.";
+        if (selectedZone_ >= 0 && selectedZone_ < static_cast<int>(l.zones.size())) {
+            const PercentRect& z = l.zones[static_cast<size_t>(selectedZone_)];
+            readout = L"Zone " + std::to_wstring(selectedZone_ + 1) + L": left " +
+                      json::NumberLiteral(z.left) + L" %, top " + json::NumberLiteral(z.top) +
+                      L" %, " + json::NumberLiteral(z.width) + L" × " +
+                      json::NumberLiteral(z.height) + L" %.   " + readout;
+        }
+        Text(readout, fmtCaption_.get(),
+             D2D1::RectF(cs.left + kCardPad, cs.bottom - kCardPad - 18.0f, cs.right - kCardPad,
+                         cs.bottom - kCardPad + 2.0f),
+             theme_.textSecondary);
+        y += cardH + kCardGap;
+    }
+
     // Name.
+    y += kHeaderGap - kCardGap;
     {
         const Target t{Target::NameBox, 0};
         const D2D1_RECT_F box = controlRect(y, kCardHeightShort, 280.0f);
@@ -2285,119 +2461,6 @@ void SettingsWindow::PaintLayoutEditor(float left, float right, float& y) {
             switchCard(Target{Target::MonitorToggle, static_cast<int>(k)}, c.title, c.detail,
                        HasSelector(l.monitors, c.selector));
         }
-    }
-
-    // Zones.
-    header(L"Zones");
-    {
-        const float h = kCardHeightShort;
-        const D2D1_RECT_F card = D2D1::RectF(left, y, right, y + h);
-        const float cy = y + h / 2.0f;
-        static const wchar_t* kLabels[kToolCount] = {L"Add zone", L"Split left/right",
-                                                     L"Split top/bottom", L"Remove", L"Preset"};
-        float bx = right - kCardPad;
-        for (int k = kToolCount - 1; k >= 0; --k) {
-            const float w = TextWidth(kLabels[k], fmtBody_.get()) + 24.0f + (k == kToolPreset ? 24.0f : 0.0f);
-            toolRects_[k] = D2D1::RectF(bx - w, cy - kControlHeight / 2, bx, cy + kControlHeight / 2);
-            bx -= w + 8.0f;
-        }
-        const bool canRemove = l.zones.size() > 1;
-        for (int k = 0; k < kToolCount; ++k) {
-            if (k == kToolRemove && !canRemove) continue;
-            AddRegion(Target{Target::Tool, k}, toolRects_[k]);
-        }
-        const std::wstring title = std::to_wstring(l.zones.size()) + (l.zones.size() == 1 ? L" zone" : L" zones");
-        PaintCardFrame(Shift(card), title, L"", Shift(toolRects_[0]).left - 16.0f, true);
-        for (int k = 0; k < kToolCount; ++k) {
-            const Target t{Target::Tool, k};
-            const D2D1_RECT_F r = Shift(toolRects_[k]);
-            const bool enabled = k != kToolRemove || canRemove;
-            PaintDropButton(r, kLabels[k], enabled, hover_ == t, pressed_ == t, false, k == kToolPreset);
-            if (focusVisible_ && focus_ == t) PaintFocus(r, kRadius);
-        }
-        y += h + kCardGap;
-    }
-    {
-        // The preview: every screen in its real arrangement, as the flyout
-        // shows them, with the zones on each screen the layout is offered on.
-        previews_.clear();
-        const bool work = ConfigStore::Instance().current().useWorkArea;
-        RECT bounds{};
-        for (const MonitorEntry& m : monitors_) {
-            if (bounds.right <= bounds.left) {
-                bounds = m.rect;
-            } else {
-                ::UnionRect(&bounds, &bounds, &m.rect);
-            }
-        }
-        const float bw = static_cast<float>(std::max(1L, bounds.right - bounds.left));
-        const float bh = static_cast<float>(std::max(1L, bounds.bottom - bounds.top));
-        const float availW = right - left - 2.0f * kCardPad;
-        const float scale = std::min(availW / bw, 420.0f / bh);
-        const float w = bw * scale;
-        const float h = bh * scale;
-        const float cardH = h + 2.0f * kCardPad + 26.0f;
-        const D2D1_RECT_F card = D2D1::RectF(left, y, right, y + cardH);
-        const float ox = (left + right) / 2.0f - w / 2.0f;
-        const float oy = y + kCardPad;
-        auto map = [&](const RECT& r) {
-            return D2D1::RectF(ox + static_cast<float>(r.left - bounds.left) * scale + 3.0f,
-                               oy + static_cast<float>(r.top - bounds.top) * scale + 3.0f,
-                               ox + static_cast<float>(r.right - bounds.left) * scale - 3.0f,
-                               oy + static_cast<float>(r.bottom - bounds.top) * scale - 3.0f);
-        };
-        for (size_t k = 0; k < monitors_.size(); ++k) {
-            Preview p;
-            p.monitor = k;
-            p.frame = map(monitors_[k].rect);
-            p.screen = map(monitors_[k].area(work));
-            p.applies = Applies(l, monitors_[k]);
-            previews_.push_back(p);
-            if (p.applies) {
-                AddRegion(Target{Target::Canvas, static_cast<int>(k)}, Inset(p.screen, -6.0f), false);
-            }
-        }
-
-        const D2D1_RECT_F cs = Shift(card);
-        FillRound(cs, kRadius, theme_.card);
-        StrokeRound(cs, kRadius, theme_.cardStroke);
-        for (const Preview& p : previews_) {
-            const MonitorEntry& m = monitors_[p.monitor];
-            const D2D1_RECT_F frame = Shift(p.frame);
-            StrokeRound(frame, 3.0f, theme_.controlStrokeBottom);
-            if (p.applies) {
-                PaintZones(Shift(p.screen), l.zones, selectedZone_, true);
-            } else {
-                FillRound(frame, 3.0f, theme_.dark ? White(0.02f) : Black(0.02f));
-                const std::wstring note = L"Not offered here";
-                const float tw = TextWidth(note, fmtCaption_.get());
-                const float cx = (frame.left + frame.right) / 2.0f;
-                const float cy = (frame.top + frame.bottom) / 2.0f;
-                Text(note, fmtCaption_.get(),
-                     D2D1::RectF(cx - tw / 2.0f, cy - 9.0f, cx + tw / 2.0f + 1.0f, cy + 9.0f),
-                     theme_.textDisabled);
-            }
-            // Screen number and device in the corner, as in the flyout caption.
-            Text(std::to_wstring(m.index) + L"  " + m.shortDevice(), fmtCaption_.get(),
-                 D2D1::RectF(frame.left + 6.0f, frame.bottom - 20.0f, frame.right - 6.0f,
-                             frame.bottom - 2.0f),
-                 theme_.textSecondary);
-        }
-
-        std::wstring readout =
-            L"Click a zone to place it with a window; drag a line between zones to move it.";
-        if (selectedZone_ >= 0 && selectedZone_ < static_cast<int>(l.zones.size())) {
-            const PercentRect& z = l.zones[static_cast<size_t>(selectedZone_)];
-            readout = L"Zone " + std::to_wstring(selectedZone_ + 1) + L": left " +
-                      json::NumberLiteral(z.left) + L" %, top " + json::NumberLiteral(z.top) +
-                      L" %, " + json::NumberLiteral(z.width) + L" × " +
-                      json::NumberLiteral(z.height) + L" %.   " + readout;
-        }
-        Text(readout, fmtCaption_.get(),
-             D2D1::RectF(cs.left + kCardPad, cs.bottom - kCardPad - 18.0f, cs.right - kCardPad,
-                         cs.bottom - kCardPad + 2.0f),
-             theme_.textSecondary);
-        y += cardH + kCardGap;
     }
 
     // Delete.
@@ -2506,6 +2569,7 @@ void SettingsWindow::ClosePlacer(bool accept) {
         UpdatePlacerReadout();
         layoutedit::LayoutText* l = Editing();
         if (placeValid_ && l && placeSet_ == editSet_ && placeLayout_ == editIndex_) {
+            PushUndo();
             if (placeZone_ >= 0 && placeZone_ < static_cast<int>(l->zones.size())) {
                 l->zones[static_cast<size_t>(placeZone_)] = placeValue_;
                 selectedZone_ = placeZone_;
@@ -2820,6 +2884,7 @@ void SettingsWindow::Activate(const Target& t) {
     case Target::LayoutDelete: case Target::LayoutAdd: case Target::Back:
     case Target::NameBox: case Target::AllMonitors: case Target::MonitorToggle:
     case Target::Tool: case Target::DeleteLayout:
+    case Target::TreeRow: case Target::ZoneForward: case Target::ZoneBackward: case Target::ZoneEdit:
         ActivateLayouts(t);
         break;
     case Target::Control: {
@@ -2962,6 +3027,12 @@ bool SettingsWindow::OnKey(WPARAM vk, bool system) {
     }
     if (system) return false;
 
+    if (vk == 'Z' && editSet_ >= 0 && (::GetKeyState(VK_CONTROL) & 0x8000) &&
+        !(::GetKeyState(VK_MENU) & 0x8000)) {
+        Undo();
+        return true;
+    }
+
     switch (vk) {
     case VK_TAB:
         MoveFocus((::GetKeyState(VK_SHIFT) & 0x8000) == 0);
@@ -3083,11 +3154,6 @@ LRESULT SettingsWindow::Handle(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
         return 0;
 
     case WM_MOUSEMOVE: {
-        if (dragging_) {
-            const D2D1_POINT_2F pt = ToDip(lParam);
-            CanvasDrag(D2D1::Point2F(pt.x, pt.y + scroll_));
-            return 0;
-        }
         if (!trackingLeave_) {
             TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd_, 0};
             trackingLeave_ = ::TrackMouseEvent(&tme) != FALSE;
@@ -3129,11 +3195,6 @@ LRESULT SettingsWindow::Handle(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
     }
 
     case WM_LBUTTONUP: {
-        if (dragging_) {
-            if (::GetCapture() == hwnd_) ::ReleaseCapture();
-            CanvasUp();
-            return 0;
-        }
         if (clickZone_ >= 0) {
             // A click on a zone of the preview: place it with a real window.
             if (::GetCapture() == hwnd_) ::ReleaseCapture();
@@ -3154,7 +3215,6 @@ LRESULT SettingsWindow::Handle(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
     }
 
     case WM_CAPTURECHANGED:
-        if (dragging_) CanvasUp();
         if (pressed_.type != Target::None) {
             pressed_ = Target{};
             Invalidate();
@@ -3187,22 +3247,16 @@ LRESULT SettingsWindow::Handle(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
         break;
 
     case WM_SETCURSOR:
-        // Resize arrows over a line between zones, an I-beam over the name.
+        // A hand over the preview, an I-beam over the name.
         if (LOWORD(lParam) == HTCLIENT && pages_[page_].layouts && editSet_ >= 0) {
             POINT pt{};
             ::GetCursorPos(&pt);
             ::ScreenToClient(hwnd_, &pt);
             const D2D1_POINT_2F dip = ToDip(MAKELPARAM(pt.x, pt.y));
             const D2D1_POINT_2F page = D2D1::Point2F(dip.x, dip.y + scroll_);
-            size_t zone = 0;
-            layoutedit::Edge edge{};
             size_t preview = 0;
-            const bool onPreview = !dragging_ && PreviewAt(page, preview);
-            if (onPreview) canvas_ = previews_[preview].screen;
-            if (dragging_ || (onPreview && ZoneEdgeAt(page, zone, edge))) {
-                if (dragging_) edge = dragEdge_;
-                ::SetCursor(::LoadCursorW(nullptr, layoutedit::Horizontal(edge) ? IDC_SIZEWE
-                                                                                 : IDC_SIZENS));
+            if (PreviewAt(page, preview)) {
+                ::SetCursor(::LoadCursorW(nullptr, IDC_HAND));  // a click opens the zone
                 return TRUE;
             }
             if (HitTest(dip).type == Target::NameBox) {
@@ -3234,7 +3288,6 @@ LRESULT SettingsWindow::Handle(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
         hwnd_ = nullptr;
         recording_ = -1;
         nameEditing_ = false;
-        dragging_ = false;
         editSet_ = editIndex_ = -1;
         regions_.clear();
         deleteArmed_ = Target{};

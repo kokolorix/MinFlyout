@@ -613,8 +613,11 @@ The *Layouts* page lists the flyout layouts and the touch layouts, each with a m
 the screens it is meant for and buttons to move it up or down or delete it (a second click
 confirms; there is no undo). A click opens the layout: its name, the screens it is offered on
 (all of them, or any mix of primary, the other screens, a particular connected screen by
-device name, or every screen of a resolution), and its zones in a preview of all screens in
-their real arrangement, as the flyout shows them.
+device name, or every screen of a resolution), and — at the top, since that is what the page
+is opened for — its zones: a tree on the left with the layout as root and its zones below,
+front first, and a preview of all screens in their real arrangement, as the flyout shows them.
+The selected row of the tree has buttons to bring the zone forward, send it backward (the
+order in the file is the drawing order, so overlapping zones stack as listed) and edit it.
 
 **Clicking a zone opens a placement window** exactly where that zone lies on the real screen:
 move and resize it to where the zone belongs — onto another screen, too — and press *OK* (or
@@ -624,9 +627,10 @@ or to a quarter, third or half within one percent. Since it is an ordinary windo
 own flyout works on it: hover its minimize button and an existing zone is one click away.
 *Add zone* opens the same window for a new zone.
 
-Dragging the line between two zones in the preview moves it for every zone along it, with the
-same snapping; the buttons above split the chosen zone, remove it (a neighbour takes its place)
-or start over from a preset. Each change is written when it is made.
+Sizes change only through that window and its *OK*; nothing in the preview can be dragged by
+accident. The buttons above split the chosen zone, remove it (a neighbour takes its place) or
+start over from a preset, and *Undo* (or Ctrl+Z) takes back the last zone change, as many
+steps as were made since the layout was opened. Each change is written when it is made.
 
 The settings window and the placement window are the only windows of MinFlyout's own that its
 detection, step resizing and drag-to-zone treat like any other application window.
@@ -660,7 +664,7 @@ popup menus, dark in dark mode through the same mechanism as the tray menu.
 | `src/AboutDialog.*` | the About dialog: version, commit, every key and gesture |
 | `src/SettingsWindow.*` | the Windows 11 style settings window, Direct2D on Mica |
 | `src/JsonEdit.*` | changes one value in the JSONC text, comments untouched; free of Windows dependencies |
-| `src/LayoutEdit.*` | moving lines between zones, split, remove, presets, layouts to JSONC; free of Windows dependencies |
+| `src/LayoutEdit.*` | split, remove, snapping, presets, layouts to JSONC (and moving shared lines); free of Windows dependencies |
 | `src/Hotkey.*` | `"Ctrl+Alt+Z"` to modifier mask and key code and back; free of Windows dependencies |
 | `src/ConfigWatcher.*` | watches the folder, debounces, posts one message per save |
 | `src/SettingsBackup.*` | the settings share and the Beyond Compare lookup, probed off the UI thread |
