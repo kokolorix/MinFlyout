@@ -640,7 +640,8 @@ The window also has four number fields with spinners, one at each of its edges: 
 field holds the left edge, the top field the top edge, and so on, all in percent of the
 screen. They show the current values while the window is moved. Typed values take effect on Enter, Tab or leaving the field, and are kept
 exactly as typed (no snapping) until the window is moved by hand again; the spinners and the
-arrow keys step by whole percents. Esc in a field undoes what was typed there; with nothing
+arrow keys step by whole percents. On a machine with a touch screen the fields are larger and
+the spinners horizontal (left arrow less, right arrow more), so each arrow is a finger-sized target. Esc in a field undoes what was typed there; with nothing
 typed, Enter and Esc are *OK* and *Cancel* as before.
 
 Sizes change only through that window and its *OK*; nothing in the preview can be dragged by

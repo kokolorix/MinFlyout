@@ -742,6 +742,7 @@ private:
     void CreatePlacerFields();
     void LayoutPlacer();
     void FillPlacerFields();
+    void RedrawPlacerFields();
     void ThemePlacerFields();
     bool ApplyPlacerFields();
     void RevertPlacerFields();
@@ -2694,6 +2695,7 @@ void SettingsWindow::OpenPlacer(size_t monitor, int zone) {
     }
     ::EnableWindow(hwnd_, FALSE);  // one thing at a time; OK or Cancel ends it
     UpdatePlacerReadout();
+    RedrawPlacerFields();
     ::SetForegroundWindow(placer_);
     WRITE_INFO_LOG(L"Zone placement opened", title);
 }
@@ -2760,10 +2762,25 @@ void SettingsWindow::UpdatePlacerReadout() {
 namespace {
 constexpr int kPlaceEditId = 200;   ///< First edit control id; +0..3.
 constexpr int kPlaceSpinId = 210;   ///< First up-down control id; +0..3.
-constexpr float kPlaceLabelW = 56.0f;  ///< Label column of a field, DIPs.
-constexpr float kPlaceEditW = 92.0f;   ///< Edit plus spinner, DIPs.
-constexpr float kPlaceEditH = 30.0f;   ///< Height of a field, DIPs.
-constexpr float kPlaceGroupGap = 16.0f;  ///< Between two fields, DIPs.
+
+/// Size of one number field and its spinner, DIPs.
+struct FieldMetrics {
+    float edit;     ///< Width of the edit alone.
+    float spin;     ///< Width of the spinner.
+    float height;   ///< Height of both.
+    float width() const { return edit + spin; }
+};
+
+/**
+ * \brief Field size for the machine: finger sized where there is a touch screen.
+ *
+ * With touch the spinner turns horizontal (left = less, right = more), so
+ * each arrow is a full-height square instead of half a narrow strip.
+ */
+FieldMetrics PlaceFieldMetrics() {
+    static const bool touch = ::GetSystemMetrics(SM_MAXIMUMTOUCHES) > 0;
+    return touch ? FieldMetrics{68.0f, 88.0f, 44.0f} : FieldMetrics{68.0f, 22.0f, 30.0f};
+}
 
 /// The four edges of a zone in field order: left, top, right, bottom.
 void EdgesOf(const PercentRect& z, double out[4]) {
@@ -2789,7 +2806,8 @@ void SettingsWindow::CreatePlacerFields() {
             reinterpret_cast<HMENU>(static_cast<INT_PTR>(kPlaceEditId + i)), instance_, nullptr);
         placeSpin_[i] = ::CreateWindowExW(
             WS_EX_LAYERED, UPDOWN_CLASSW, nullptr,
-            WS_CHILD | WS_VISIBLE | UDS_ALIGNRIGHT | UDS_ARROWKEYS | UDS_HOTTRACK | UDS_NOTHOUSANDS,
+            WS_CHILD | WS_VISIBLE | UDS_ARROWKEYS | UDS_HOTTRACK | UDS_NOTHOUSANDS |
+                (::GetSystemMetrics(SM_MAXIMUMTOUCHES) > 0 ? UDS_HORZ : 0),
             0, 0, 0, 0, placer_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kPlaceSpinId + i)),
             instance_, nullptr);
         if (!placeEdit_[i] || !placeSpin_[i]) continue;
@@ -2798,6 +2816,8 @@ void SettingsWindow::CreatePlacerFields() {
         // The range only fixes the direction: up means more. The value lives
         // in the edit, as a decimal, and UDN_DELTAPOS does the stepping.
         ::SendMessageW(placeSpin_[i], UDM_SETRANGE32, 0, 100);
+        // Buddy for the arrow keys only; LayoutPlacer places the spinner.
+        ::SendMessageW(placeSpin_[i], UDM_SETBUDDY, reinterpret_cast<WPARAM>(placeEdit_[i]), 0);
         ::SendMessageW(placeSpin_[i], UDM_SETPOS32, 0, 50);
         ::SetWindowSubclass(placeEdit_[i], &SettingsWindow::PlacerEditProc, 1,
                             static_cast<DWORD_PTR>(i));
@@ -2808,7 +2828,10 @@ void SettingsWindow::CreatePlacerFields() {
 
 void SettingsWindow::ThemePlacerFields() {
     if (placeFont_) ::DeleteObject(placeFont_);
-    placeFont_ = ::CreateFontW(-MulDiv(14, static_cast<int>(placerDpi_), 96), 0, 0, 0, FW_NORMAL,
+    // Larger with touch, where the field is taller and a single-line edit
+    // cannot centre its text vertically.
+    const int fontPx = PlaceFieldMetrics().height > 40.0f ? 20 : 14;
+    placeFont_ = ::CreateFontW(-MulDiv(fontPx, static_cast<int>(placerDpi_), 96), 0, 0, 0, FW_NORMAL,
                                FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                                CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH,
                                L"Segoe UI Variable Text");
@@ -2819,6 +2842,7 @@ void SettingsWindow::ThemePlacerFields() {
         }
         if (placeSpin_[i]) ThemeControl(placeSpin_[i], theme_.dark, L"DarkMode_Explorer");
     }
+    RedrawPlacerFields();
     if (placeEditBrush_) {
         ::DeleteObject(placeEditBrush_);
         placeEditBrush_ = nullptr;
@@ -2843,8 +2867,9 @@ void SettingsWindow::LayoutPlacer() {
     // Each field at the edge it stands for: left and right in the middle of
     // their side, top at the top, bottom at the bottom - beside the buttons
     // if there is room, above them otherwise.
-    const float ew = kPlaceEditW;
-    const float eh = kPlaceEditH;
+    const FieldMetrics fm = PlaceFieldMetrics();
+    const float ew = fm.width();
+    const float eh = fm.height;
     const float cx = width / 2.0f;
     const float cy = (height - kControlHeight - 16.0f) / 2.0f;
     placeField_[0] = D2D1::RectF(12.0f, cy - eh / 2.0f, 12.0f + ew, cy + eh / 2.0f);
@@ -2858,11 +2883,26 @@ void SettingsWindow::LayoutPlacer() {
     for (int i = 0; i < 4; ++i) {
         if (!placeEdit_[i]) continue;
         const D2D1_RECT_F& f = placeField_[i];
-        ::MoveWindow(placeEdit_[i], static_cast<int>(f.left * scale), static_cast<int>(f.top * scale),
-                     static_cast<int>(ew * scale), static_cast<int>(eh * scale), TRUE);
-        // Attaching again puts the spinner beside the moved edit.
+        const int x = static_cast<int>(f.left * scale);
+        const int y = static_cast<int>(f.top * scale);
+        const int editW = static_cast<int>(fm.edit * scale);
+        const int h = static_cast<int>(eh * scale);
+        ::MoveWindow(placeEdit_[i], x, y, editW, h, TRUE);
         if (placeSpin_[i]) {
-            ::SendMessageW(placeSpin_[i], UDM_SETBUDDY, reinterpret_cast<WPARAM>(placeEdit_[i]), 0);
+            ::MoveWindow(placeSpin_[i], x + editW, y, static_cast<int>(ew * scale) - editW, h, TRUE);
+        }
+    }
+    RedrawPlacerFields();
+}
+
+void SettingsWindow::RedrawPlacerFields() {
+    // Layered children are not painted along with a parent that becomes
+    // visible or moves them; without this the spinners stayed blank until
+    // the first click.
+    for (int i = 0; i < 4; ++i) {
+        for (HWND w : {placeEdit_[i], placeSpin_[i]}) {
+            if (w) ::RedrawWindow(w, nullptr, nullptr,
+                                  RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_UPDATENOW);
         }
     }
 }
@@ -3044,7 +3084,7 @@ void SettingsWindow::PaintPlacer() {
     auto centred = [&](const std::wstring& text, IDWriteTextFormat* format, float top, float h,
                        const D2D1_COLOR_F& color) {
         // Between the left and the right field.
-        const float room = std::max(40.0f, size.width - 2.0f * (12.0f + kPlaceEditW + 8.0f));
+        const float room = std::max(40.0f, size.width - 2.0f * (12.0f + PlaceFieldMetrics().width() + 8.0f));
         const float w = std::min(TextWidth(text, format), room);
         const float cx = size.width / 2.0f;
         Text(text, format, D2D1::RectF(cx - w / 2.0f, top, cx + w / 2.0f + 1.0f, top + h), color);
