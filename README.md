@@ -636,12 +636,14 @@ or to a quarter, third or half within one percent. Since it is an ordinary windo
 own flyout works on it: hover its minimize button and an existing zone is one click away.
 *Add zone* opens the same window for a new zone.
 
-The window also has four number fields with spinners, one at each of its edges: the left
-field holds the left edge, the top field the top edge, and so on, all in percent of the
-screen. They show the current values while the window is moved. Typed values take effect on Enter, Tab or leaving the field, and are kept
-exactly as typed (no snapping) until the window is moved by hand again; the spinners and the
-arrow keys step by whole percents. On a machine with a touch screen the fields are larger and
-the spinners horizontal (left arrow less, right arrow more), so each arrow is a finger-sized target. Esc in a field undoes what was typed there; with nothing
+The window also has four number fields, one at each of its edges: the left field holds the
+left edge, the top field the top edge, and so on, all in percent of the screen. They show the
+current values while the window is moved. Each field has a step button on either side — the
+one on the left lowers the value, the one on the right raises it, by whole percents, and
+repeats while held; the arrow keys do the same. On a machine with a touch screen the fields
+and buttons are finger sized. Typed values take effect on Enter, Tab or leaving the field, and
+are kept exactly as typed (no snapping) until the window is moved by hand again. Esc in a
+field undoes what was typed there; with nothing
 typed, Enter and Esc are *OK* and *Cancel* as before.
 
 Sizes change only through that window and its *OK*; nothing in the preview can be dragged by

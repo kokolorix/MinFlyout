@@ -789,6 +789,7 @@ private:
     Com<IDWriteTextFormat> fmtCaption_;
     Com<IDWriteTextFormat> fmtIcon_;
     Com<IDWriteTextFormat> fmtIconSmall_;
+    Com<IDWriteTextFormat> fmtIconLarge_;  ///< Finger-sized arrows of the placement fields.
     Com<IDWriteTextFormat> fmtAppName_;
 
     std::vector<Page> pages_;
@@ -848,8 +849,11 @@ private:
      *  edge, each sitting at the edge of the window it stands for
      *  @{ */
     HWND placeEdit_[4]{};          ///< Edit controls.
-    HWND placeSpin_[4]{};          ///< Up-down controls, buddies of the edits.
-    D2D1_RECT_F placeField_[4]{};  ///< Where each field sits, DIPs.
+    D2D1_RECT_F placeField_[4]{};  ///< Whole field: less button, box, more button; DIPs.
+    D2D1_RECT_F placeLess_[4]{};   ///< Button that lowers the value, left of the box.
+    D2D1_RECT_F placeBox_[4]{};    ///< The drawn box the edit sits in.
+    D2D1_RECT_F placeMore_[4]{};   ///< Button that raises the value, right of the box.
+    int placeLineH_ = 0;           ///< Line height of placeFont_, pixels.
     HFONT placeFont_ = nullptr;    ///< Font of the edits.
     HBRUSH placeEditBrush_ = nullptr;  ///< Background of the edits.
     bool placeEditBrushDark_ = false;  ///< Theme \ref placeEditBrush_ was made for.
@@ -1000,6 +1004,7 @@ bool SettingsWindow::CreateDeviceIndependent() {
     *fmtCaption_.put() = MakeFormat(text.c_str(), 12.0f, DWRITE_FONT_WEIGHT_NORMAL, true);
     *fmtIcon_.put() = MakeFormat(icons.c_str(), 16.0f, DWRITE_FONT_WEIGHT_NORMAL, false);
     *fmtIconSmall_.put() = MakeFormat(icons.c_str(), 12.0f, DWRITE_FONT_WEIGHT_NORMAL, false);
+    *fmtIconLarge_.put() = MakeFormat(icons.c_str(), 20.0f, DWRITE_FONT_WEIGHT_NORMAL, false);
     *fmtAppName_.put() = MakeFormat(text.c_str(), 12.0f, DWRITE_FONT_WEIGHT_NORMAL, true);
 
     if (!fmtTitle_ || !fmtBody_ || !fmtBodyStrong_ || !fmtCaption_ || !fmtIcon_ ||
@@ -2761,26 +2766,36 @@ void SettingsWindow::UpdatePlacerReadout() {
 
 namespace {
 constexpr int kPlaceEditId = 200;   ///< First edit control id; +0..3.
-constexpr int kPlaceSpinId = 210;   ///< First up-down control id; +0..3.
 
-/// Size of one number field and its spinner, DIPs.
+/// Size of one number field and its two step buttons, DIPs.
 struct FieldMetrics {
-    float edit;     ///< Width of the edit alone.
-    float spin;     ///< Width of the spinner.
-    float height;   ///< Height of both.
-    float width() const { return edit + spin; }
+    float button;   ///< Width and height of a step button.
+    float box;      ///< Width of the box with the number.
+    float gap;      ///< Between a button and the box.
+    float width() const { return 2.0f * button + 2.0f * gap + box; }
 };
 
-/**
- * \brief Field size for the machine: finger sized where there is a touch screen.
- *
- * With touch the spinner turns horizontal (left = less, right = more), so
- * each arrow is a full-height square instead of half a narrow strip.
- */
-FieldMetrics PlaceFieldMetrics() {
+/// \return \c true on a machine with a touch screen.
+bool HasTouch() {
     static const bool touch = ::GetSystemMetrics(SM_MAXIMUMTOUCHES) > 0;
-    return touch ? FieldMetrics{68.0f, 88.0f, 44.0f} : FieldMetrics{68.0f, 22.0f, 30.0f};
+    return touch;
 }
+
+/// Field size for the machine: finger sized where there is a touch screen.
+FieldMetrics PlaceFieldMetrics() {
+    return HasTouch() ? FieldMetrics{44.0f, 76.0f, 4.0f} : FieldMetrics{30.0f, 64.0f, 4.0f};
+}
+
+/// Background of a number box; the edit inside paints the same colour.
+COLORREF PlaceBoxColor(bool dark) { return dark ? RGB(45, 45, 45) : RGB(255, 255, 255); }
+
+/// Target index of a step button: 2 + 2 * field for less, + 1 for more.
+constexpr int kPlaceStepBase = 2;
+
+/// Auto-repeat of a held step button, milliseconds.
+constexpr UINT kPlaceRepeatFirst = 400;
+constexpr UINT kPlaceRepeatNext = 60;
+constexpr UINT_PTR kPlaceRepeatTimer = 1;
 
 /// The four edges of a zone in field order: left, top, right, bottom.
 void EdgesOf(const PercentRect& z, double out[4]) {
@@ -2792,33 +2807,19 @@ void EdgesOf(const PercentRect& z, double out[4]) {
 }  // namespace
 
 void SettingsWindow::CreatePlacerFields() {
-    INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_UPDOWN_CLASS | ICC_STANDARD_CLASSES};
-    ::InitCommonControlsEx(&icc);
     for (int i = 0; i < 4; ++i) {
         // WS_EX_LAYERED with full opacity: the window extends its frame into
         // the client area for Mica, and there GDI pixels carry alpha 0 - DWM
         // adds them to the backdrop, so black text vanished on a light Mica.
         // A layered child (Windows 8 and later) is composited as its own
-        // opaque surface instead.
+        // opaque surface instead. Borderless: the box around it is drawn,
+        // so the number can sit in its vertical middle.
         placeEdit_[i] = ::CreateWindowExW(
-            WS_EX_CLIENTEDGE | WS_EX_LAYERED, L"EDIT", L"",
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | ES_RIGHT, 0, 0, 10, 10, placer_,
+            WS_EX_LAYERED, L"EDIT", L"",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | ES_CENTER, 0, 0, 10, 10, placer_,
             reinterpret_cast<HMENU>(static_cast<INT_PTR>(kPlaceEditId + i)), instance_, nullptr);
-        placeSpin_[i] = ::CreateWindowExW(
-            WS_EX_LAYERED, UPDOWN_CLASSW, nullptr,
-            WS_CHILD | WS_VISIBLE | UDS_ARROWKEYS | UDS_HOTTRACK | UDS_NOTHOUSANDS |
-                (::GetSystemMetrics(SM_MAXIMUMTOUCHES) > 0 ? UDS_HORZ : 0),
-            0, 0, 0, 0, placer_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kPlaceSpinId + i)),
-            instance_, nullptr);
-        if (!placeEdit_[i] || !placeSpin_[i]) continue;
+        if (!placeEdit_[i]) continue;
         ::SetLayeredWindowAttributes(placeEdit_[i], 0, 255, LWA_ALPHA);
-        ::SetLayeredWindowAttributes(placeSpin_[i], 0, 255, LWA_ALPHA);
-        // The range only fixes the direction: up means more. The value lives
-        // in the edit, as a decimal, and UDN_DELTAPOS does the stepping.
-        ::SendMessageW(placeSpin_[i], UDM_SETRANGE32, 0, 100);
-        // Buddy for the arrow keys only; LayoutPlacer places the spinner.
-        ::SendMessageW(placeSpin_[i], UDM_SETBUDDY, reinterpret_cast<WPARAM>(placeEdit_[i]), 0);
-        ::SendMessageW(placeSpin_[i], UDM_SETPOS32, 0, 50);
         ::SetWindowSubclass(placeEdit_[i], &SettingsWindow::PlacerEditProc, 1,
                             static_cast<DWORD_PTR>(i));
     }
@@ -2830,7 +2831,7 @@ void SettingsWindow::ThemePlacerFields() {
     if (placeFont_) ::DeleteObject(placeFont_);
     // Larger with touch, where the field is taller and a single-line edit
     // cannot centre its text vertically.
-    const int fontPx = PlaceFieldMetrics().height > 40.0f ? 20 : 14;
+    const int fontPx = HasTouch() ? 20 : 14;
     placeFont_ = ::CreateFontW(-MulDiv(fontPx, static_cast<int>(placerDpi_), 96), 0, 0, 0, FW_NORMAL,
                                FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                                CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH,
@@ -2840,7 +2841,14 @@ void SettingsWindow::ThemePlacerFields() {
             ::SendMessageW(placeEdit_[i], WM_SETFONT, reinterpret_cast<WPARAM>(placeFont_), TRUE);
             ThemeControl(placeEdit_[i], theme_.dark, L"DarkMode_CFD");
         }
-        if (placeSpin_[i]) ThemeControl(placeSpin_[i], theme_.dark, L"DarkMode_Explorer");
+    }
+    placeLineH_ = 0;
+    if (HDC dc = ::GetDC(placer_)) {
+        HGDIOBJ old = ::SelectObject(dc, placeFont_);
+        TEXTMETRICW tm{};
+        if (::GetTextMetricsW(dc, &tm)) placeLineH_ = tm.tmHeight;
+        ::SelectObject(dc, old);
+        ::ReleaseDC(placer_, dc);
     }
     RedrawPlacerFields();
     if (placeEditBrush_) {
@@ -2869,7 +2877,7 @@ void SettingsWindow::LayoutPlacer() {
     // if there is room, above them otherwise.
     const FieldMetrics fm = PlaceFieldMetrics();
     const float ew = fm.width();
-    const float eh = fm.height;
+    const float eh = fm.button;
     const float cx = width / 2.0f;
     const float cy = (height - kControlHeight - 16.0f) / 2.0f;
     placeField_[0] = D2D1::RectF(12.0f, cy - eh / 2.0f, 12.0f + ew, cy + eh / 2.0f);
@@ -2881,29 +2889,31 @@ void SettingsWindow::LayoutPlacer() {
     placeField_[3] = D2D1::RectF(cx - ew / 2.0f, bottomTop, cx + ew / 2.0f, bottomTop + eh);
 
     for (int i = 0; i < 4; ++i) {
-        if (!placeEdit_[i]) continue;
         const D2D1_RECT_F& f = placeField_[i];
-        const int x = static_cast<int>(f.left * scale);
-        const int y = static_cast<int>(f.top * scale);
-        const int editW = static_cast<int>(fm.edit * scale);
-        const int h = static_cast<int>(eh * scale);
-        ::MoveWindow(placeEdit_[i], x, y, editW, h, TRUE);
-        if (placeSpin_[i]) {
-            ::MoveWindow(placeSpin_[i], x + editW, y, static_cast<int>(ew * scale) - editW, h, TRUE);
-        }
+        placeLess_[i] = D2D1::RectF(f.left, f.top, f.left + fm.button, f.bottom);
+        placeBox_[i] = D2D1::RectF(placeLess_[i].right + fm.gap, f.top,
+                                   placeLess_[i].right + fm.gap + fm.box, f.bottom);
+        placeMore_[i] = D2D1::RectF(placeBox_[i].right + fm.gap, f.top, f.right, f.bottom);
+        if (!placeEdit_[i]) continue;
+
+        // The edit inside the box, one line high and in its vertical middle.
+        const D2D1_RECT_F& b = placeBox_[i];
+        const int left = static_cast<int>((b.left + 6.0f) * scale);
+        const int right = static_cast<int>((b.right - 6.0f) * scale);
+        const int top = static_cast<int>(b.top * scale);
+        const int boxH = static_cast<int>((b.bottom - b.top) * scale);
+        const int lineH = placeLineH_ > 0 ? std::min(placeLineH_, boxH - 4) : boxH - 4;
+        ::MoveWindow(placeEdit_[i], left, top + (boxH - lineH) / 2, right - left, lineH, TRUE);
     }
     RedrawPlacerFields();
 }
 
 void SettingsWindow::RedrawPlacerFields() {
     // Layered children are not painted along with a parent that becomes
-    // visible or moves them; without this the spinners stayed blank until
-    // the first click.
-    for (int i = 0; i < 4; ++i) {
-        for (HWND w : {placeEdit_[i], placeSpin_[i]}) {
-            if (w) ::RedrawWindow(w, nullptr, nullptr,
-                                  RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_UPDATENOW);
-        }
+    // visible or moves them; without this they stayed blank until the
+    // first change.
+    for (HWND w : placeEdit_) {
+        if (w) ::RedrawWindow(w, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_UPDATENOW);
     }
 }
 
@@ -3026,6 +3036,10 @@ LRESULT CALLBACK SettingsWindow::PlacerEditProc(HWND hwnd, UINT msg, WPARAM wPar
             }
             return 0;
         }
+        if (wParam == VK_UP || wParam == VK_DOWN) {
+            self.StepPlacerField(field, wParam == VK_UP ? 1 : -1);
+            return 0;
+        }
         if (wParam == VK_TAB) {
             const bool back = ::GetKeyState(VK_SHIFT) < 0;
             const int next = (field + (back ? 3 : 1)) % 4;
@@ -3105,6 +3119,41 @@ void SettingsWindow::PaintPlacer() {
     PaintDropButton(placeCancel_, L"Cancel", true, placeHover_ == cancel, placePressed_ == cancel,
                     false, false);
 
+    // The four number fields: a box the edit sits in, a step button on
+    // each side. Left and right edges step with left and right chevrons,
+    // top and bottom with up and down - always "less" on the left.
+    {
+        const COLORREF boxRef = PlaceBoxColor(theme_.dark);
+        const D2D1_COLOR_F boxColor = D2D1::ColorF(GetRValue(boxRef) / 255.0f, GetGValue(boxRef) / 255.0f,
+                                                   GetBValue(boxRef) / 255.0f, 1.0f);
+        IDWriteTextFormat* arrows = HasTouch() ? fmtIconLarge_.get() : fmtIcon_.get();
+        for (int i = 0; i < 4; ++i) {
+            const D2D1_RECT_F& b = placeBox_[i];
+            FillRound(b, kRadius, boxColor);
+            StrokeRound(b, kRadius, theme_.controlStroke);
+            if (placeEdit_[i] && ::GetFocus() == placeEdit_[i]) {
+                FillRound(D2D1::RectF(b.left + 1.0f, b.bottom - 2.0f, b.right - 1.0f, b.bottom), 1.0f,
+                          theme_.accent);
+            }
+            const bool horizontal = i == 0 || i == 2;
+            const wchar_t* glyphs[2] = {horizontal ? L"\xE76B" : L"\xE70E",
+                                        horizontal ? L"\xE76C" : L"\xE70D"};
+            const D2D1_RECT_F* rects[2] = {&placeLess_[i], &placeMore_[i]};
+            for (int k = 0; k < 2; ++k) {
+                const Target t{Target::Control, kPlaceStepBase + 2 * i + k};
+                const D2D1_RECT_F& r = *rects[k];
+                FillRound(r, kRadius, placePressed_ == t ? theme_.controlPressed
+                                      : placeHover_ == t ? theme_.controlHover
+                                                         : theme_.control);
+                StrokeRound(r, kRadius, theme_.controlStroke);
+                const float w = TextWidth(glyphs[k], arrows);
+                const float gx = (r.left + r.right) / 2.0f;
+                Text(glyphs[k], arrows, D2D1::RectF(gx - w / 2.0f, r.top, gx + w / 2.0f + 1.0f, r.bottom),
+                     placePressed_ == t ? theme_.textSecondary : theme_.text);
+            }
+        }
+    }
+
     // The text block, centred in what is left above the buttons.
     const layoutedit::LayoutText* l = Editing();
     const std::wstring title = placeZone_ >= 0 ? L"Zone " + std::to_wstring(placeZone_ + 1)
@@ -3160,7 +3209,16 @@ LRESULT SettingsWindow::HandlePlacer(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                                                static_cast<float>(GET_Y_LPARAM(lp)) * scale);
         if (Contains(placeOk_, pt)) return Target{Target::Control, 0};
         if (Contains(placeCancel_, pt)) return Target{Target::Control, 1};
+        for (int i = 0; i < 4; ++i) {
+            if (Contains(placeLess_[i], pt)) return Target{Target::Control, kPlaceStepBase + 2 * i};
+            if (Contains(placeMore_[i], pt)) return Target{Target::Control, kPlaceStepBase + 2 * i + 1};
+        }
         return Target{};
+    };
+    // A step button: which field, and which way.
+    auto step = [&](const Target& t) {
+        const int k = t.index - kPlaceStepBase;
+        StepPlacerField(k / 2, k % 2 == 1 ? 1 : -1);
     };
 
     switch (msg) {
@@ -3184,7 +3242,7 @@ LRESULT SettingsWindow::HandlePlacer(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         return 0;
     case WM_CTLCOLOREDIT: {
         HDC dc = reinterpret_cast<HDC>(wParam);
-        const COLORREF back = theme_.dark ? RGB(45, 45, 45) : RGB(255, 255, 255);
+        const COLORREF back = PlaceBoxColor(theme_.dark);
         if (!placeEditBrush_ || placeEditBrushDark_ != theme_.dark) {
             if (placeEditBrush_) ::DeleteObject(placeEditBrush_);
             placeEditBrush_ = ::CreateSolidBrush(back);
@@ -3194,22 +3252,16 @@ LRESULT SettingsWindow::HandlePlacer(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         ::SetBkColor(dc, back);
         return reinterpret_cast<LRESULT>(placeEditBrush_);
     }
-    case WM_NOTIFY: {
-        const auto* hdr = reinterpret_cast<const NMHDR*>(lParam);
-        if (hdr && hdr->code == UDN_DELTAPOS && hdr->idFrom >= kPlaceSpinId &&
-            hdr->idFrom < kPlaceSpinId + 4) {
-            const auto* ud = reinterpret_cast<const NMUPDOWN*>(lParam);
-            StepPlacerField(static_cast<int>(hdr->idFrom) - kPlaceSpinId, ud->iDelta > 0 ? 1 : -1);
-            return TRUE;  // the value lives in the edit, not in the spinner
-        }
-        break;
-    }
     case WM_COMMAND: {
         const int id = LOWORD(wParam);
         if (id >= kPlaceEditId && id < kPlaceEditId + 4) {
             const int field = id - kPlaceEditId;
             if (HIWORD(wParam) == EN_CHANGE && !placeFilling_) placeDirty_[field] = true;
             if (HIWORD(wParam) == EN_KILLFOCUS && placeDirty_[field]) ApplyPlacerFields();
+            // The accent line under the focused box.
+            if (HIWORD(wParam) == EN_SETFOCUS || HIWORD(wParam) == EN_KILLFOCUS) {
+                ::InvalidateRect(hwnd, nullptr, FALSE);
+            }
             return 0;
         }
         break;
@@ -3246,16 +3298,34 @@ LRESULT SettingsWindow::HandlePlacer(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
     case WM_LBUTTONDOWN:
         ::SetFocus(hwnd);  // out of a field, which applies what was typed
         placePressed_ = hit(lParam);
+        placeHover_ = placePressed_;  // a finger brings no hover first
         if (placePressed_.type != Target::None) ::SetCapture(hwnd);
+        if (placePressed_.index >= kPlaceStepBase) {
+            // Steps on press, then repeats while held - like a spinner.
+            step(placePressed_);
+            ::SetTimer(hwnd, kPlaceRepeatTimer, kPlaceRepeatFirst, nullptr);
+        }
         ::InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
+    case WM_TIMER:
+        if (wParam == kPlaceRepeatTimer) {
+            if (placePressed_.index >= kPlaceStepBase && placeHover_ == placePressed_) {
+                step(placePressed_);
+                ::SetTimer(hwnd, kPlaceRepeatTimer, kPlaceRepeatNext, nullptr);
+            } else if (placePressed_.type == Target::None) {
+                ::KillTimer(hwnd, kPlaceRepeatTimer);
+            }
+            return 0;
+        }
+        break;
     case WM_LBUTTONUP: {
+        ::KillTimer(hwnd, kPlaceRepeatTimer);
         const Target was = placePressed_;
         placePressed_ = Target{};
         if (::GetCapture() == hwnd) ::ReleaseCapture();
         const Target t = hit(lParam);
         ::InvalidateRect(hwnd, nullptr, FALSE);
-        if (t.type != Target::None && t == was) ClosePlacer(t.index == 0);
+        if (t.type != Target::None && t == was && t.index < kPlaceStepBase) ClosePlacer(t.index == 0);
         return 0;
     }
     case WM_KEYDOWN:
@@ -3275,7 +3345,7 @@ LRESULT SettingsWindow::HandlePlacer(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         placerBrush_.Reset();
         placerTarget_.Reset();
         placer_ = nullptr;
-        for (int i = 0; i < 4; ++i) placeEdit_[i] = placeSpin_[i] = nullptr;  // children go with it
+        for (HWND& e : placeEdit_) e = nullptr;  // children go with it
         if (placeFont_) ::DeleteObject(placeFont_);
         placeFont_ = nullptr;
         if (placeEditBrush_) ::DeleteObject(placeEditBrush_);
