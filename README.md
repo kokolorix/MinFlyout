@@ -640,9 +640,9 @@ The window also has four number fields, one at each of its edges: the left field
 left edge, the top field the top edge, and so on, all in percent of the screen. They show the
 current values while the window is moved. Each field has a step button on either side — the
 one on the left lowers the value, the one on the right raises it, by whole percents, and
-repeats while held; the arrow keys do the same. The fields follow the pointer: a finger makes them
-finger sized, the mouse compact again. A window opened by finger, or on a convertible with the
-keyboard detached, starts finger sized. Typed values take effect on Enter, Tab or leaving the field, and
+repeats while held; the arrow keys do the same. In Windows' touch mode (tablet mode on Windows 10,
+a convertible folded or with its keyboard taken off on Windows 11) the fields and buttons
+are finger sized; the window switches along when the mode changes. Typed values take effect on Enter, Tab or leaving the field, and
 are kept exactly as typed (no snapping) until the window is moved by hand again. Esc in a
 field undoes what was typed there; with nothing
 typed, Enter and Esc are *OK* and *Cancel* as before.

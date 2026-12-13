@@ -183,24 +183,26 @@ bool SetBackdrop(HWND window) {
 
 /// Draws the title bar of \p window light or dark.
 /**
- * \brief Whether the message being handled came from a finger or a pen.
+ * \brief Is Windows in its touch mode? The same rule as LogViewer's.
  *
- * Windows stamps mouse messages it promotes from touch and pen input with a
- * signature in the extra info; a real mouse leaves it out.
+ * Windows 10: tablet mode (\c TabletMode under ImmersiveShell). Windows 11
+ * has no tablet mode any more; it switches to its touch layout when a
+ * convertible is folded or its keyboard taken off, reported as
+ * \c SM_CONVERTIBLESLATEMODE = 0. Desktops report that too, so it only
+ * counts with a built-in, ready touch screen. A touch screen alone says
+ * nothing - a Surface has one with the keyboard on, too.
  */
-bool MessageFromTouch() {
-    return (static_cast<ULONG_PTR>(::GetMessageExtraInfo()) & 0xFFFFFF00) == kPenTouchSignature;
-}
-
-/**
- * \brief Touch look for a window opening without a pointer of its own yet.
- *
- * A touch screen alone says nothing - a Surface has one with the keyboard
- * on, too. Only a touch screen with the keyboard detached (slate mode)
- * means the finger is the likely next pointer.
- */
-bool SlateWithTouch() {
-    return ::GetSystemMetrics(SM_MAXIMUMTOUCHES) > 0 && ::GetSystemMetrics(SM_CONVERTIBLESLATEMODE) == 0;
+bool SystemTouchMode() {
+    DWORD tablet = 0;
+    DWORD size = sizeof(tablet);
+    if (::RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\ImmersiveShell",
+                       L"TabletMode", RRF_RT_REG_DWORD, nullptr, &tablet, &size) == ERROR_SUCCESS &&
+        tablet) {
+        return true;
+    }
+    const int digitizer = ::GetSystemMetrics(SM_DIGITIZER);
+    return (digitizer & NID_INTEGRATED_TOUCH) && (digitizer & NID_READY) &&
+           ::GetSystemMetrics(SM_CONVERTIBLESLATEMODE) == 0;
 }
 
 /**
@@ -876,8 +878,7 @@ private:
     D2D1_RECT_F placeBox_[4]{};    ///< The drawn box the edit sits in.
     D2D1_RECT_F placeMore_[4]{};   ///< Button that raises the value, right of the box.
     int placeLineH_ = 0;           ///< Line height of placeFont_, pixels.
-    bool placeTouch_ = false;      ///< Fields finger sized: the last pointer was a finger.
-    bool lastPointerTouch_ = false;  ///< The last press in the settings window was a finger.
+    bool placeTouch_ = false;      ///< Fields finger sized: Windows is in its touch mode.
     HFONT placeFont_ = nullptr;    ///< Font of the edits.
     HBRUSH placeEditBrush_ = nullptr;  ///< Background of the edits.
     bool placeEditBrushDark_ = false;  ///< Theme \ref placeEditBrush_ was made for.
@@ -2697,7 +2698,7 @@ void SettingsWindow::OpenPlacer(size_t monitor, int zone) {
     placeHover_ = placePressed_ = Target{};
     placeTyped_ = false;
     for (bool& d : placeDirty_) d = false;
-    placeTouch_ = lastPointerTouch_ || SlateWithTouch();
+    placeTouch_ = SystemTouchMode();
 
     // Created on the target screen right away, so it already has that
     // screen's DPI when ApplyZone sizes it there.
@@ -2928,8 +2929,7 @@ void SettingsWindow::LayoutPlacer() {
 }
 
 void SettingsWindow::SetPlacerTouch(bool touch) {
-    // Follows the pointer, as the Windows 11 controls do: a finger press
-    // makes the fields finger sized, the mouse makes them compact again.
+    // Follows Windows' touch mode, see SystemTouchMode.
     if (touch == placeTouch_ || !placer_) return;
     placeTouch_ = touch;
     ThemePlacerFields();  // font size
@@ -3044,9 +3044,6 @@ LRESULT CALLBACK SettingsWindow::PlacerEditProc(HWND hwnd, UINT msg, WPARAM wPar
     SettingsWindow& self = Instance();
     const int field = static_cast<int>(data);
     switch (msg) {
-    case WM_LBUTTONDOWN:
-        self.SetPlacerTouch(MessageFromTouch());
-        break;
     case WM_KEYDOWN:
         if (wParam == VK_RETURN) {
             // Enter takes typed values; with nothing typed it is the OK of
@@ -3316,19 +3313,6 @@ LRESULT SettingsWindow::HandlePlacer(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
     case WM_MOUSEMOVE: {
         TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
         ::TrackMouseEvent(&tme);
-        {
-            // A mouse that really moves means the mouse is in use again.
-            // Moves Windows sends when the window slides under a resting
-            // pointer do not count.
-            static POINT lastPos{-32768, -32768};
-            const DWORD pos = ::GetMessagePos();
-            const POINT now{GET_X_LPARAM(pos), GET_Y_LPARAM(pos)};
-            if (!MessageFromTouch() && (now.x != lastPos.x || now.y != lastPos.y) &&
-                lastPos.x != -32768) {
-                SetPlacerTouch(false);
-            }
-            lastPos = now;
-        }
         const Target t = hit(lParam);
         if (t != placeHover_) {
             placeHover_ = t;
@@ -3342,12 +3326,6 @@ LRESULT SettingsWindow::HandlePlacer(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         return 0;
     case WM_LBUTTONDOWN:
         ::SetFocus(hwnd);  // out of a field, which applies what was typed
-        if (placeTouch_ != MessageFromTouch()) {
-            // The look changes under the pointer; this press only switches
-            // it, or it might land on a button that just moved there.
-            SetPlacerTouch(MessageFromTouch());
-            return 0;
-        }
         placePressed_ = hit(lParam);
         placeHover_ = placePressed_;  // a finger brings no hover first
         if (placePressed_.type != Target::None) ::SetCapture(hwnd);
@@ -3742,10 +3720,9 @@ LRESULT SettingsWindow::Handle(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
         if (lParam && ::lstrcmpiW(reinterpret_cast<const wchar_t*>(lParam), L"ImmersiveColorSet") == 0) {
             ApplyTheme();
         }
-        // Keyboard attached or detached on a convertible.
-        if (lParam && ::lstrcmpiW(reinterpret_cast<const wchar_t*>(lParam), L"ConvertibleSlateMode") == 0) {
-            SetPlacerTouch(SlateWithTouch());
-        }
+        // Tablet mode, or the keyboard of a convertible: "ConvertibleSlateMode",
+        // "UserInteractionMode" - cheap enough to check on every change.
+        SetPlacerTouch(SystemTouchMode());
         return 0;
 
     case WM_THEMECHANGED:
@@ -3774,7 +3751,6 @@ LRESULT SettingsWindow::Handle(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
         return 0;
 
     case WM_LBUTTONDOWN: {
-        lastPointerTouch_ = MessageFromTouch();  // the placement window opens in that look
         const Target t = HitTest(ToDip(lParam));
         if (nameEditing_ && t.type != Target::NameBox) CommitName();
         if (deleteArmed_.type != Target::None && t != deleteArmed_) {
