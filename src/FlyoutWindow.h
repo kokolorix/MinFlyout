@@ -70,6 +70,7 @@ struct ZoneHotspot {
     RECT     rect{};             ///< Position in client coordinates.
     HMONITOR monitor = nullptr;  ///< Monitor the zone belongs to.
     Zone     zone;               ///< The zone itself, in percent.
+    size_t   mini = 0;           ///< Miniature the zone is drawn in.
 };
 
 /**
@@ -143,6 +144,19 @@ public:
 
     /// \return Window rectangle in screen coordinates (empty if not created).
     RECT ScreenRect() const;
+
+    /**
+     * \brief Pages through a stack of overlapping zones with the wheel.
+     *
+     * Only for a layout with Overlap::Stack, and only while the pointer rests
+     * on a spot that more than one of its zones covers: each notch makes the
+     * next zone of that stack the highlighted one, which a click then takes.
+     *
+     * \param screenPt  Pointer position in screen coordinates.
+     * \param direction +1 for a notch away from the user, -1 towards.
+     * \return \c true if the notch was used for that.
+     */
+    bool CycleStack(POINT screenPt, int direction);
 
     /// \return The text items most recently passed to \ref Show.
     const std::vector<Item>& items() const { return content_.items; }
@@ -335,6 +349,9 @@ private:
     std::vector<RECT> itemRects_;        ///< Item rows in client coordinates.
     std::vector<RECT> monitorRects_;     ///< Row rectangle per monitor row.
     std::vector<RECT> miniRects_;        ///< Miniature rectangles, row-major.
+    std::vector<Overlap> miniOverlap_;   ///< Overlap mode of each miniature's layout.
+    mutable std::vector<int> stackSet_;  ///< Zones under the pointer, front first (stack mode).
+    mutable size_t stackOffset_ = 0;     ///< Which of \ref stackSet_ is the highlighted one.
     std::vector<size_t> miniFirst_;      ///< First index in \ref miniRects_ per row.
     std::vector<size_t> zoneFirst_;      ///< First index in \ref hotspots_ per miniature.
     std::vector<RECT> toolRects_;        ///< Resize buttons in client coordinates.

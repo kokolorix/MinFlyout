@@ -41,6 +41,17 @@ namespace mfly::darkmode {
 void Init(HWND menuOwner);
 
 /**
+ * \brief Lets one more window own dark popup menus.
+ *
+ * For windows other than the one passed to \ref Init that call
+ * \c TrackPopupMenu, such as the settings window with its drop-downs. A no-op
+ * where \ref Init did not get the uxtheme exports.
+ *
+ * \param window The window.
+ */
+void AllowForWindow(HWND window);
+
+/**
  * \brief Reacts to a theme switch at run time.
  *
  * To be called from \c WM_SETTINGCHANGE. Only the \c "ImmersiveColorSet"

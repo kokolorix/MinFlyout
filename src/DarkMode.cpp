@@ -119,6 +119,10 @@ void Init(HWND menuOwner) {
                                 AppsUseDarkTheme() ? L"dark" : L"light"));
 }
 
+void AllowForWindow(HWND window) {
+    if (g_api.ready && g_api.allowForWindow && window) g_api.allowForWindow(window, true);
+}
+
 bool OnSettingChange(LPARAM lParam) {
     const auto* area = reinterpret_cast<const wchar_t*>(lParam);
     if (!area || ::lstrcmpiW(area, L"ImmersiveColorSet") != 0) return false;

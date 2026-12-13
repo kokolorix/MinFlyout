@@ -12,6 +12,7 @@
 
 #include "CaptionProbe.h"
 #include "Json.h"
+#include "JsonEdit.h"
 #include "OverlayGeometry.h"
 
 namespace mfly {
@@ -101,6 +102,12 @@ constexpr const char* kTemplate =
     "  //               \"3840x2160\"    every screen with that resolution\n"
     "  //             A screen without a single matching layout is left out of\n"
     "  //             the flyout.\n"
+    "  //\n"
+    "  //   overlap   Where zones of a layout overlap, which one a pointer over\n"
+    "  //             both means: \"smallest\" (default), \"front\" - the one\n"
+    "  //             listed later, which is drawn on top - or \"stack\": the\n"
+    "  //             wheel pages through all of them in the flyout, and by\n"
+    "  //             touch a picker offers the covered ones.\n"
     "  //\n"
     "  // Zones are meant to tile the screen without overlapping, the way the\n"
     "  // Windows snap layouts do. Add or remove layouts as you like.\n"
@@ -252,6 +259,22 @@ std::wstring Utf8ToWide(const std::string& bytes) {
 }
 
 /**
+ * \brief Converts a \c std::wstring into UTF-8 bytes.
+ * \param text Input.
+ * \return The converted bytes, without a BOM.
+ */
+std::string WideToUtf8(const std::wstring& text) {
+    if (text.empty()) return std::string();
+    const int len = static_cast<int>(text.size());
+    const int needed =
+        ::WideCharToMultiByte(CP_UTF8, 0, text.data(), len, nullptr, 0, nullptr, nullptr);
+    if (needed <= 0) return std::string();
+    std::string out(static_cast<size_t>(needed), '\0');
+    ::WideCharToMultiByte(CP_UTF8, 0, text.data(), len, out.data(), needed, nullptr, nullptr);
+    return out;
+}
+
+/**
  * \brief Reads a file completely as bytes.
  * \param[in]  path File path.
  * \param[out] out  File contents.
@@ -282,18 +305,24 @@ bool ReadWholeFile(const std::wstring& path, std::string& out) {
  * \brief Writes bytes to a file (overwriting existing contents).
  * \param path  File path.
  * \param bytes Contents to write.
+ * \param size  Number of bytes in \p bytes.
  * \return \c true on success.
  */
-bool WriteWholeFile(const std::wstring& path, const char* bytes) {
+bool WriteWholeFile(const std::wstring& path, const char* bytes, size_t size) {
     HANDLE file = ::CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
                                 CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) return false;
 
-    const DWORD length = static_cast<DWORD>(::lstrlenA(bytes));
+    const DWORD length = static_cast<DWORD>(size);
     DWORD written = 0;
     const BOOL ok = ::WriteFile(file, bytes, length, &written, nullptr);
     ::CloseHandle(file);
     return ok && written == length;
+}
+
+/// \overload For a NUL-terminated string such as the template.
+bool WriteWholeFile(const std::wstring& path, const char* bytes) {
+    return WriteWholeFile(path, bytes, static_cast<size_t>(::lstrlenA(bytes)));
 }
 
 /**
@@ -401,6 +430,25 @@ bool ReadZone(const json::Value& value, Zone& zone, bool withinArea = false) {
 }
 
 /**
+ * \brief Reads the \c "overlap" key of a layout.
+ *
+ * Unknown values keep the default rather than refusing the file; the schema
+ * flags them in the editor.
+ *
+ * \param[in]  text  The value.
+ * \param[out] out   Set for a known value.
+ */
+void ParseOverlap(const std::wstring& text, Overlap& out) {
+    if (::lstrcmpiW(text.c_str(), L"front") == 0) {
+        out = Overlap::Front;
+    } else if (::lstrcmpiW(text.c_str(), L"stack") == 0) {
+        out = Overlap::Stack;
+    } else {
+        out = Overlap::Smallest;
+    }
+}
+
+/**
  * \brief Reads an array of layout objects.
  *
  * Shared by \c "layouts" and \c "touch.layouts": the two sections have the same
@@ -420,6 +468,7 @@ void ReadLayouts(const json::Value& array, std::vector<Layout>& out) {
         Layout layout;
         layout.name = entry.text(L"name");
         ReadMonitorSelectors(entry, layout);
+        ParseOverlap(entry.text(L"overlap", L"smallest"), layout.overlap);
 
         const json::Value* zones = entry.find(L"zones");
         if (!zones || !zones->is(json::Value::Type::Array)) continue;
@@ -648,6 +697,40 @@ void ConfigStore::OpenInEditor() const {
         WriteWholeFile(path, kTemplate);
     }
     ::ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+bool ConfigStore::Write(const std::vector<ConfigEdit>& edits, std::wstring* error) const {
+    const std::wstring path = config_.path.empty() ? FilePath() : config_.path;
+    if (path.empty()) {
+        if (error) *error = L"Could not determine the %APPDATA% folder.";
+        return false;
+    }
+
+    std::string bytes;
+    if (::GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        bytes = kTemplate;
+    } else if (!ReadWholeFile(path, bytes)) {
+        if (error) *error = L"Could not read the configuration file.";
+        return false;
+    }
+
+    // A BOM the user's editor wrote stays; Utf8ToWide drops it while reading.
+    const bool bom = bytes.size() >= 3 && static_cast<unsigned char>(bytes[0]) == 0xEF &&
+                     static_cast<unsigned char>(bytes[1]) == 0xBB &&
+                     static_cast<unsigned char>(bytes[2]) == 0xBF;
+
+    std::wstring text = Utf8ToWide(bytes);
+    for (const ConfigEdit& edit : edits) {
+        if (!json::SetValue(text, edit.path, edit.literal, error)) return false;
+    }
+
+    std::string out = bom ? std::string("\xEF\xBB\xBF") : std::string();
+    out += WideToUtf8(text);
+    if (!WriteWholeFile(path, out.data(), out.size())) {
+        if (error) *error = L"Could not write the configuration file.";
+        return false;
+    }
+    return true;
 }
 
 }  // namespace mfly

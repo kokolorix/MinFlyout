@@ -23,10 +23,12 @@ bool DragWatcher::Start(HWND owner) {
 
     // WINEVENT_OUTOFCONTEXT: nothing is loaded into the foreign process, the
     // callback is delivered to this thread's message loop instead.
-    // WINEVENT_SKIPOWNPROCESS: our own windows are never dragged by the user.
+    // Our own process is not skipped: the settings windows may be dragged
+    // into a zone like any other window. The controller filters the rest of
+    // our windows through IsMeasurable.
     hook_ = ::SetWinEventHook(EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND,
                               nullptr, &DragWatcher::EventProc, 0, 0,
-                              WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+                              WINEVENT_OUTOFCONTEXT);
     if (!hook_) {
         WRITE_ERROR_LOG(L"WinEvent hook for move/size could not be installed",
                         log::dformat(L"error {}", ::GetLastError()));

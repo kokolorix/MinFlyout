@@ -56,7 +56,10 @@ add_executable(minflyout WIN32
     src/Config.cpp
     src/ConfigWatcher.cpp
     src/SettingsBackup.cpp
+    src/SettingsWindow.cpp
     src/Json.cpp
+    src/JsonEdit.cpp
+    src/LayoutEdit.cpp
     src/Log.cpp
     src/Monitors.cpp
     src/MonitorSelector.cpp
@@ -73,7 +76,10 @@ target_compile_definitions(minflyout PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEA
 # GetProcAddress.
 # comctl32: list view and tooltip of the About dialog.
 # dbghelp: symbols for the call stack column of the log.
-target_link_libraries(minflyout PRIVATE user32 gdi32 shell32 advapi32 ole32 uuid comctl32 dbghelp)
+# d2d1, dwrite, dwmapi: the settings window (Direct2D drawing, Mica backdrop).
+# All three ship with Windows; nothing is redistributed.
+target_link_libraries(minflyout PRIVATE user32 gdi32 shell32 advapi32 ole32 uuid comctl32 dbghelp
+                                        d2d1 dwrite dwmapi)
 add_dependencies(minflyout version)
 
 if(MSVC)
@@ -146,6 +152,24 @@ else()
 endif()
 
 add_test(NAME hotkey COMMAND hotkey_tests)
+
+# The in-place JSONC edits and the layout editor arithmetic of the settings
+# window, same arrangement.
+add_executable(jsonedit_tests
+    tests/JsonEditTest.cpp
+    src/JsonEdit.cpp
+    src/LayoutEdit.cpp
+    src/Json.cpp
+)
+target_include_directories(jsonedit_tests PRIVATE src)
+target_compile_definitions(jsonedit_tests PRIVATE UNICODE _UNICODE)
+if(MSVC)
+    target_compile_options(jsonedit_tests PRIVATE /W4 /permissive- /utf-8)
+else()
+    target_compile_options(jsonedit_tests PRIVATE -Wall -Wextra)
+endif()
+
+add_test(NAME jsonedit COMMAND jsonedit_tests)
 
 # ---------------------------------------------------------------------------
 # Documentation:  cmake --build build --target docs

@@ -33,6 +33,9 @@
     <ClCompile Include="src\DarkMode.cpp">
       <Filter>UI</Filter>
     </ClCompile>
+    <ClCompile Include="src\SettingsWindow.cpp">
+      <Filter>UI</Filter>
+    </ClCompile>
     <ClCompile Include="src\CaptionProbe.cpp">
       <Filter>Detection</Filter>
     </ClCompile>
@@ -96,6 +99,12 @@
     <ClCompile Include="src\SettingsBackup.cpp">
       <Filter>Configuration</Filter>
     </ClCompile>
+    <ClCompile Include="src\JsonEdit.cpp">
+      <Filter>Configuration</Filter>
+    </ClCompile>
+    <ClCompile Include="src\LayoutEdit.cpp">
+      <Filter>Configuration</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\AboutDialog.h">
@@ -108,6 +117,9 @@
       <Filter>App</Filter>
     </ClInclude>
     <ClInclude Include="src\DarkMode.h">
+      <Filter>UI</Filter>
+    </ClInclude>
+    <ClInclude Include="src\SettingsWindow.h">
       <Filter>UI</Filter>
     </ClInclude>
     <ClInclude Include="src\CaptionProbe.h">
@@ -168,6 +180,12 @@
       <Filter>Configuration</Filter>
     </ClInclude>
     <ClInclude Include="src\SettingsBackup.h">
+      <Filter>Configuration</Filter>
+    </ClInclude>
+    <ClInclude Include="src\JsonEdit.h">
+      <Filter>Configuration</Filter>
+    </ClInclude>
+    <ClInclude Include="src\LayoutEdit.h">
       <Filter>Configuration</Filter>
     </ClInclude>
   </ItemGroup>

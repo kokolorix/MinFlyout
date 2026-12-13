@@ -117,6 +117,13 @@ public:
      * Cheap enough to call on every mouse movement: it repaints only when the
      * highlighted tile actually changes.
      *
+     * Which of several overlapping tiles is meant follows the layout's
+     * \ref Overlap mode. In \ref Overlap::Stack a point over two or more
+     * tiles opens the stack picker next to the finger: one miniature per
+     * covered zone, front first. The finger moves onto an entry to pick it;
+     * on the way there - and while it stays in the picker - the choice holds,
+     * so a zone hidden behind others can still be the drop target.
+     *
      * \param screenPt Point in screen coordinates.
      * \return \c true if the highlight changed.
      */
@@ -206,6 +213,32 @@ private:
      */
     RECT ToClient(const RectI& r) const;
 
+    /**
+     * \brief Indices of all tiles under a point, front (last in the layout) first.
+     * \param x Horizontal screen coordinate.
+     * \param y Vertical screen coordinate.
+     * \return The covering tiles; empty if none.
+     */
+    std::vector<int> HitsFrontFirst(int x, int y) const;
+
+    /**
+     * \brief Lays out the stack picker for a set of overlapping tiles.
+     * \param stack Tile indices, front first; at least two.
+     * \param at    Finger position in screen coordinates; the picker sits
+     *              just above it, or below it near the top of the screen.
+     */
+    void BuildPicker(const std::vector<int>& stack, POINT at);
+
+    /// Forgets the stack picker.
+    void ClearPicker();
+
+    /**
+     * \brief Draws the stack picker, if one is open.
+     * \param dc  Target device context.
+     * \param pal Palette of the current theme.
+     */
+    void PaintPicker(HDC dc, const Palette& pal);
+
     /// Puts the window on the monitor and shows it topmost, without activating.
     void PlaceOnMonitor();
 
@@ -226,6 +259,15 @@ private:
     RectI    trigger_{};          ///< Trigger field in screen coordinates.
     Layout   layout_;             ///< Layout whose zones are offered.
     std::vector<RectI> tiles_;    ///< Zone tiles in screen coordinates.
+
+    /** \name Stack picker (Overlap::Stack only)
+     *  @{ */
+    std::vector<int>   stack_;    ///< Tiles offered, front first; empty = closed.
+    std::vector<RectI> entries_;  ///< One entry per \ref stack_ element, screen coordinates.
+    RectI picker_{};              ///< The picker panel.
+    RectI corridor_{};            ///< Panel plus the way from the finger to it.
+    size_t chosen_ = 0;           ///< Entry currently picked.
+    /** @} */
 };
 
 }  // namespace mfly

@@ -6,6 +6,7 @@
 #include "ZoneOverlay.h"
 
 #include <algorithm>
+#include <string>
 
 #include "Log.h"
 
@@ -24,6 +25,12 @@ constexpr int kFieldRad    = 16;  ///< Corner radius of the trigger field.
 constexpr int kFieldPad    = 14;  ///< Padding inside the trigger field.
 constexpr int kFieldLabelH = 22;  ///< Height of the caption below the miniature.
 constexpr int kMiniGap     = 3;   ///< Gap between the tiles of the miniature.
+constexpr int kPickEntryW  = 132; ///< Width of one stack picker entry.
+constexpr int kPickPad     = 10;  ///< Padding inside the stack picker.
+constexpr int kPickGap     = 10;  ///< Gap between two picker entries.
+constexpr int kPickLabelH  = 24;  ///< Height of the number below an entry.
+constexpr int kPickOffset  = 56;  ///< Distance between finger and picker.
+constexpr int kPickSlack   = 24;  ///< Tolerance around the way to the picker.
 /** @} */
 
 /**
@@ -126,6 +133,7 @@ bool ZoneOverlay::ShowTrigger(const MonitorEntry& monitor, const Layout& layout,
     layout_ = layout;
     hot_ = -1;
     tiles_.clear();
+    ClearPicker();
 
     const POINT centre{(screen_.left + screen_.right) / 2,
                        (screen_.top + screen_.bottom) / 2};
@@ -157,6 +165,7 @@ void ZoneOverlay::SwitchToZones() {
 
     phase_ = Phase::Zones;
     hot_ = -1;
+    ClearPicker();
     Render(nullptr);
     ::InvalidateRect(hwnd_, nullptr, FALSE);
     ::UpdateWindow(hwnd_);
@@ -170,6 +179,7 @@ void ZoneOverlay::Hide() {
     phase_ = Phase::None;
     hot_ = -1;
     tiles_.clear();
+    ClearPicker();
     monitor_ = nullptr;
     if (hwnd_) ::ShowWindow(hwnd_, SW_HIDE);
     // A screen-sized bitmap is not worth keeping between two drags.
@@ -188,14 +198,67 @@ const Zone& ZoneOverlay::zoneAt(size_t index) const {
 bool ZoneOverlay::Track(POINT screenPt) {
     if (phase_ != Phase::Zones) return false;
 
-    const int hit = SmallestHit(tiles_, static_cast<int>(screenPt.x),
-                                static_cast<int>(screenPt.y));
-    if (hit == hot_) return false;
+    const int x = static_cast<int>(screenPt.x);
+    const int y = static_cast<int>(screenPt.y);
+
+    int hit = -1;
+    bool full = false;  // the picker opened, closed or changed its choice
+    switch (layout_.overlap) {
+    case Overlap::Smallest:
+        hit = SmallestHit(tiles_, x, y);
+        break;
+
+    case Overlap::Front: {
+        const std::vector<int> hits = HitsFrontFirst(x, y);
+        hit = hits.empty() ? -1 : hits.front();
+        break;
+    }
+
+    case Overlap::Stack:
+        if (!stack_.empty() && corridor_.contains(x, y)) {
+            // On the way to the picker or inside it: the stack stays, and
+            // only touching an entry changes the choice.
+            for (size_t i = 0; i < entries_.size(); ++i) {
+                if (entries_[i].contains(x, y) && i != chosen_) {
+                    chosen_ = i;
+                    full = true;
+                }
+            }
+            hit = stack_[chosen_];
+        } else {
+            const std::vector<int> hits = HitsFrontFirst(x, y);
+            if (hits.size() >= 2) {
+                if (hits != stack_) {
+                    BuildPicker(hits, screenPt);
+                    full = true;
+                }
+                hit = stack_[chosen_];
+            } else {
+                if (!stack_.empty()) {
+                    ClearPicker();
+                    full = true;
+                }
+                hit = hits.empty() ? -1 : hits.front();
+            }
+        }
+        break;
+    }
+
+    if (!full && hit == hot_) return false;
+
+    const int previous = hot_;
+    hot_ = hit;
+
+    if (full) {
+        // Rare - once per new stack or choice - so the whole surface is fine.
+        Render(nullptr);
+        ::InvalidateRect(hwnd_, nullptr, FALSE);
+        ::UpdateWindow(hwnd_);
+        return true;
+    }
 
     // Repaint only the two tiles involved - the overlay covers a whole screen,
     // and a full repaint on every movement would be felt during the drag.
-    const int previous = hot_;
-    hot_ = hit;
     const int slack = Scale(kHotBorder, dpi_) + 1;
     for (int index : {previous, hit}) {
         if (index < 0 || static_cast<size_t>(index) >= tiles_.size()) continue;
@@ -206,6 +269,124 @@ bool ZoneOverlay::Track(POINT screenPt) {
     }
     ::UpdateWindow(hwnd_);
     return true;
+}
+
+std::vector<int> ZoneOverlay::HitsFrontFirst(int x, int y) const {
+    std::vector<int> hits;
+    for (size_t i = tiles_.size(); i-- > 0;) {
+        if (tiles_[i].contains(x, y)) hits.push_back(static_cast<int>(i));
+    }
+    return hits;
+}
+
+void ZoneOverlay::BuildPicker(const std::vector<int>& stack, POINT at) {
+    ClearPicker();
+    if (stack.empty() || area_.empty()) return;
+
+    const int n = static_cast<int>(stack.size());
+    const int pad = Scale(kPickPad, dpi_);
+    const int gap = Scale(kPickGap, dpi_);
+    const int labelH = Scale(kPickLabelH, dpi_);
+    const int margin = Scale(kPickPad, dpi_);
+
+    // Entries shrink rather than run off a narrow screen.
+    int entryW = Scale(kPickEntryW, dpi_);
+    const int room = screen_.width() - 2 * margin - 2 * pad - (n - 1) * gap;
+    if (room > 0 && n * entryW > room) entryW = room / n;
+    entryW = (std::max)(entryW, Scale(32, dpi_));
+    const int entryH =
+        (std::max)(Scale(24, dpi_), entryW * area_.height() / (std::max)(1, area_.width()));
+
+    const int width = 2 * pad + n * entryW + (n - 1) * gap;
+    const int height = 2 * pad + entryH + labelH;
+    const int offset = Scale(kPickOffset, dpi_);
+    const int px = static_cast<int>(at.x);
+    const int py = static_cast<int>(at.y);
+
+    // Above the finger, where the hand does not cover it; below it only if
+    // the top of the screen leaves no room.
+    int top = py - offset - height;
+    if (top < screen_.top + margin) top = py + offset;
+    top = (std::min)(top, screen_.bottom - margin - height);
+    int left = px - width / 2;
+    left = (std::max)(screen_.left + margin, (std::min)(left, screen_.right - margin - width));
+
+    picker_ = RectI{left, top, left + width, top + height};
+    for (int k = 0; k < n; ++k) {
+        const int l = left + pad + k * (entryW + gap);
+        entries_.push_back(RectI{l, top + pad, l + entryW, top + pad + entryH + labelH});
+    }
+
+    // The way from the finger to the panel belongs to the picker too, or the
+    // tiles crossed on the way there would replace the stack.
+    const int slack = Scale(kPickSlack, dpi_);
+    corridor_ = RectI{(std::min)(picker_.left, px) - slack, (std::min)(picker_.top, py) - slack,
+                      (std::max)(picker_.right, px + 1) + slack,
+                      (std::max)(picker_.bottom, py + 1) + slack};
+
+    stack_ = stack;
+    chosen_ = 0;  // the front zone, as if there were no picker
+
+    WRITE_DEBUG_LOG(log::dformat(L"Touch stack picker: {} zones", stack_.size()),
+                    layout_.name);
+}
+
+void ZoneOverlay::ClearPicker() {
+    stack_.clear();
+    entries_.clear();
+    picker_ = RectI{};
+    corridor_ = RectI{};
+    chosen_ = 0;
+}
+
+void ZoneOverlay::PaintPicker(HDC dc, const Palette& pal) {
+    if (stack_.empty()) return;
+
+    const RECT panel = ToClient(picker_);
+    FillRounded(dc, panel, pal.background, Scale(kFieldRad, dpi_));
+    FrameRounded(dc, panel, pal.accent, Scale(kFieldRad, dpi_), Scale(kTileBorder, dpi_));
+
+    const int labelH = Scale(kPickLabelH, dpi_);
+    const int gap = Scale(kMiniGap, dpi_);
+    const int radius = Scale(4, dpi_);
+    HGDIOBJ oldFont = font_ ? ::SelectObject(dc, font_) : nullptr;
+
+    for (size_t k = 0; k < entries_.size() && k < stack_.size(); ++k) {
+        const RECT entry = ToClient(entries_[k]);
+        const RECT mini{entry.left, entry.top, entry.right, entry.bottom - labelH};
+        const bool chosen = k == chosen_;
+
+        FillRounded(dc, mini, pal.miniBack, radius);
+        const RectI miniArea = AsRectI(mini);
+
+        // The other zones of the stack as outlines, so the entry shows where
+        // its zone lies among the ones it covers.
+        for (int other : stack_) {
+            if (other == stack_[k]) continue;
+            const RECT tile = AsRect(ClippedTo(
+                ShrunkBy(PercentToPixels(miniArea, AsPercent(zoneAt(static_cast<size_t>(other)))), gap),
+                miniArea));
+            if (tile.right <= tile.left || tile.bottom <= tile.top) continue;
+            FrameRounded(dc, tile, pal.border, Scale(3, dpi_));
+        }
+        const RECT own = AsRect(ClippedTo(
+            ShrunkBy(PercentToPixels(miniArea, AsPercent(zoneAt(static_cast<size_t>(stack_[k])))), gap),
+            miniArea));
+        if (own.right > own.left && own.bottom > own.top) {
+            FillRounded(dc, own, chosen ? pal.accent : pal.zone, Scale(3, dpi_));
+        }
+        FrameRounded(dc, mini, chosen ? pal.text : pal.border, radius,
+                     chosen ? Scale(kTileBorder, dpi_) : 1);
+
+        // 1 is the front zone, counting backwards into the stack.
+        const std::wstring number = std::to_wstring(k + 1);
+        RECT label{entry.left, entry.bottom - labelH, entry.right, entry.bottom};
+        ::SetTextColor(dc, chosen ? pal.text : pal.textDim);
+        ::DrawTextW(dc, number.c_str(), static_cast<int>(number.size()), &label,
+                    DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
+    }
+
+    if (oldFont) ::SelectObject(dc, oldFont);
 }
 
 void ZoneOverlay::MeasureZones() {
@@ -382,6 +563,9 @@ void ZoneOverlay::PaintZones(HDC dc, const Palette& pal) {
         FillRounded(dc, tile, pal.accent, radius);
         FrameRounded(dc, tile, pal.text, radius, Scale(kHotBorder, dpi_));
     }
+
+    // Over everything else: the picker must stay readable above the tiles.
+    PaintPicker(dc, pal);
 }
 
 LRESULT CALLBACK ZoneOverlay::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {

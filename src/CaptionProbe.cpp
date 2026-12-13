@@ -9,6 +9,7 @@
 #include <cstdlib>
 
 #include "Log.h"
+#include "SettingsWindow.h"
 
 namespace mfly {
 namespace {
@@ -222,7 +223,9 @@ bool IsIgnoredWindow(HWND topLevel) {
 
     DWORD pid = 0;
     ::GetWindowThreadProcessId(topLevel, &pid);
-    if (pid == ::GetCurrentProcessId()) return true;
+    // Our own windows are left alone - except the settings windows, which
+    // are ordinary application windows. See IsSettingsWindow.
+    if (pid == ::GetCurrentProcessId() && !IsSettingsWindow(topLevel)) return true;
 
     wchar_t cls[64] = {};
     ::GetClassNameW(topLevel, cls, ARRAYSIZE(cls));

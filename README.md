@@ -107,8 +107,17 @@ a different scale factor may resize itself afterwards. The touch trigger field s
 | `useWorkArea` | `true` leaves the taskbar out of the reference area |
 
 Zones are meant to tile the screen without overlapping, the way the Windows snap layouts do —
-but nothing enforces that. If zones do overlap, the smallest one under the cursor wins, so a
-small tile drawn on top of a large one stays reachable.
+but nothing enforces that. Where zones do overlap (halves and thirds in one layout, say), the
+layout's `overlap` key decides which one a point means. Later zones in the list are drawn in
+front of earlier ones.
+
+| `overlap` | Flyout | Touch overlay |
+|---|---|---|
+| `"smallest"` (default) | the smallest zone under the cursor wins, so a small tile drawn on top of a large one stays reachable | the same |
+| `"front"` | the front zone wins, the way it is drawn | the same |
+| `"stack"` | the front zone is highlighted with a badge *k/n*; the **mouse wheel** pages through the zones under the cursor | a **stack picker** opens above the finger: one miniature per covered zone, front first, numbered. Move the finger onto an entry to pick it and let go anywhere in the picker — or on the way there — to drop the window into that zone |
+
+The settings window offers the same three choices per layout under *When zones overlap*.
 
 ### Making the flyout bigger
 
@@ -593,6 +602,68 @@ filtered by name (`MinFlyout.exe-Debug.log` lives in the same folder), and 300 m
 before the reload runs, so one save is one reload and not three. `"watchConfig": false` turns
 it off — worth knowing if `%APPDATA%` is redirected to a share that reports no changes.
 
+### The settings window
+
+*Settings...* in the tray menu (also a double click on the tray icon) opens a window built
+after the Windows 11 Settings app: pages on the left (*General*, *Layouts*, *Window resizing*,
+*Touch*, *Advanced*), the settings as cards with toggle switches and drop-downs on the right, on the
+Mica backdrop from Windows 11 22H2 on and with a solid background before that. It follows the
+light or dark app mode and the accent colour, also when either is changed while it is open.
+
+The file stays the only place the settings live, and the window is just another way to edit
+it. Every change is written at once — there is no OK button, as in Windows Settings — and only
+the characters of that one value change: comments, indentation, key order and trailing commas
+stay as they were, and a key that is missing is appended next to its siblings. A file that does
+not parse is never written; the window shows the error and a button that opens the file.
+Values that none of the drop-down entries match, typed into the file by hand, appear as an
+extra *custom* entry instead of being snapped to the nearest one.
+
+The *Layouts* page lists the flyout layouts and the touch layouts, each with a miniature,
+the screens it is meant for and buttons to move it up or down or delete it (a second click
+confirms; there is no undo). A click opens the layout: its name, the screens it is offered on
+(all of them, or any mix of primary, the other screens, a particular connected screen by
+device name, or every screen of a resolution), and — at the top, since that is what the page
+is opened for — its zones: a tree on the left with the layout as root and its zones below,
+front first, and a preview of all screens in their real arrangement, as the flyout shows them.
+The selected row of the tree has buttons to bring the zone forward, send it backward (the
+order in the file is the drawing order, so overlapping zones stack as listed) and edit it.
+
+**Clicking a zone opens a placement window** exactly where that zone lies on the real screen:
+move and resize it to where the zone belongs — onto another screen, too — and press *OK* (or
+Enter) to take it, *Cancel* (or Esc, or the close box) to leave the zone as it was. The window
+shows the percentages it will write as you go; every edge snaps to the nearest whole percent,
+or to a quarter, third or half within one percent. Since it is an ordinary window, MinFlyout's
+own flyout works on it: hover its minimize button and an existing zone is one click away.
+*Add zone* opens the same window for a new zone.
+
+The window also has four number fields, one at each of its edges: the left field holds the
+left edge, the top field the top edge, and so on, all in percent of the screen. They show the
+current values while the window is moved. Each field has a step button on either side — the
+one on the left lowers the value, the one on the right raises it, by whole percents, and
+repeats while held; the arrow keys do the same. In Windows' touch mode (tablet mode on Windows 10,
+a convertible folded or with its keyboard taken off on Windows 11) the fields and buttons
+are finger sized; the window switches along when the mode changes. Typed values take effect on Enter, Tab or leaving the field, and
+are kept exactly as typed (no snapping) until the window is moved by hand again. Esc in a
+field undoes what was typed there; with nothing
+typed, Enter and Esc are *OK* and *Cancel* as before.
+
+Sizes change only through that window and its *OK*; nothing in the preview can be dragged by
+accident. The buttons above split the chosen zone, remove it (a neighbour takes its place) or
+start over from a preset, and *Undo* (or Ctrl+Z) takes back the last zone change, as many
+steps as were made since the layout was opened. Each change is written when it is made.
+
+The settings window and the placement window are the only windows of MinFlyout's own that its
+detection, step resizing and drag-to-zone treat like any other application window.
+
+The layout arrays are written as a whole, in the style of the template. Comments *inside*
+`"layouts"` or `"touch.layouts"` are therefore lost the first time a layout is changed in the
+window; everything outside the array stays as it was. Zones reaching onto a neighbouring
+screen are kept, but the canvas only shows the part on this one.
+
+The window is drawn with Direct2D and DirectWrite, which are part of Windows, so there is no
+WinUI or Windows App SDK dependency and MinGW builds it like the rest. The drop-down lists are
+popup menus, dark in dark mode through the same mechanism as the tray menu.
+
 ## Structure
 
 | File | Content |
@@ -611,6 +682,9 @@ it off — worth knowing if `%APPDATA%` is redirected to a share that reports no
 | `src/BuiltinProviders.cpp` | the two providers: core actions and window groups |
 | `src/Config.*` | loading/creating `config.jsonc`, schema, default values |
 | `src/AboutDialog.*` | the About dialog: version, commit, every key and gesture |
+| `src/SettingsWindow.*` | the Windows 11 style settings window, Direct2D on Mica |
+| `src/JsonEdit.*` | changes one value in the JSONC text, comments untouched; free of Windows dependencies |
+| `src/LayoutEdit.*` | split, remove, snapping, presets, layouts to JSONC (and moving shared lines); free of Windows dependencies |
 | `src/Hotkey.*` | `"Ctrl+Alt+Z"` to modifier mask and key code and back; free of Windows dependencies |
 | `src/ConfigWatcher.*` | watches the folder, debounces, posts one message per save |
 | `src/SettingsBackup.*` | the settings share and the Beyond Compare lookup, probed off the UI thread |
@@ -624,6 +698,7 @@ it off — worth knowing if `%APPDATA%` is redirected to a share that reports no
 | `tests/SelectorTest.cpp` | 33 checks for the monitor selectors |
 | `tests/GeometryTest.cpp` | 57 checks for the caption button arithmetic |
 | `tests/OverlayGeometryTest.cpp` | 31 checks for the overlay arithmetic |
+| `tests/JsonEditTest.cpp` | 48 checks for the in-place JSONC edits and the layout editor arithmetic |
 | `docs/` | Doxygen main page, module groups, helper project `docs.vcxproj` |
 | `res/` | application icon (`minflyout.ico`, `icon.svg`), resource file, manifest |
 | `tools/build_icon.py` | generates the `.ico` from code – change motif or color here |
@@ -816,9 +891,9 @@ and dependency graphs.
   foreground window. See [Nudging a window wider](#nudging-a-window-wider).
 * **Ctrl+Alt+F11** copies the zone of the active window as one ready-to-paste configuration
   line; **Ctrl+Alt+F12** writes the detection diagnosis for the window under the cursor.
-* Tray icon: **double click reloads the configuration** (the default action, shown in bold in
+* Tray icon: **double click opens the settings window** (the default action, shown in bold in
   the menu). Right click opens the menu: *Paused*, *Restore all stashed windows*,
-  *Open configuration*, *Reload configuration*, *Copy zone of the active window*,
+  *Settings...*, *Open configuration*, *Reload configuration*, *Copy zone of the active window*,
   *Open flyout for the active window*,
   *Open diagnosis file*, *About MinFlyout*, *Exit* — plus *Back up configuration* and *Compare with the
   backup in Beyond Compare* where the settings share and the comparer are there, see
