@@ -20,9 +20,11 @@
 #include <dwmapi.h>
 #include <dwrite.h>
 #include <windowsx.h>
+#include <commctrl.h>
 
 #include <algorithm>
 #include <cmath>
+#include <cwchar>
 #include <string>
 #include <vector>
 
@@ -180,6 +182,27 @@ bool SetBackdrop(HWND window) {
 }
 
 /// Draws the title bar of \p window light or dark.
+/**
+ * \brief Gives a common control the dark or light Explorer look.
+ *
+ * \c SetWindowTheme is looked up at run time so the build needs no
+ * uxtheme import library; without it the control keeps the light look.
+ *
+ * \param control Control window.
+ * \param dark    \c true for the dark variant.
+ * \param classic Theme class for the dark variant, e.g. \c DarkMode_CFD.
+ */
+void ThemeControl(HWND control, bool dark, const wchar_t* classic) {
+    using SetWindowThemeFn = HRESULT(WINAPI*)(HWND, LPCWSTR, LPCWSTR);
+    static const SetWindowThemeFn setTheme = [] {
+        HMODULE ux = ::LoadLibraryExW(L"uxtheme.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        return ux ? reinterpret_cast<SetWindowThemeFn>(
+                        reinterpret_cast<void*>(::GetProcAddress(ux, "SetWindowTheme")))
+                  : nullptr;
+    }();
+    if (setTheme && control) setTheme(control, dark ? classic : L"Explorer", nullptr);
+}
+
 void SetDarkTitle(HWND window, bool darkMode) {
     const BOOL dark = darkMode ? TRUE : FALSE;
     if (FAILED(::DwmSetWindowAttribute(window, kDwmDarkMode, &dark, sizeof(dark)))) {
@@ -716,6 +739,15 @@ private:
     void OpenPlacer(size_t monitor, int zone);
     void ClosePlacer(bool accept);
     void UpdatePlacerReadout();
+    void CreatePlacerFields();
+    void LayoutPlacer();
+    void FillPlacerFields();
+    void ThemePlacerFields();
+    bool ApplyPlacerFields();
+    void RevertPlacerFields();
+    void StepPlacerField(int field, int delta);
+    static LRESULT CALLBACK PlacerEditProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
+                                           UINT_PTR id, DWORD_PTR data);
     void PaintPlacer();
     void CanvasDown(D2D1_POINT_2F page);
     void ChoosePreset();
@@ -811,6 +843,22 @@ private:
     std::wstring placeMonitor_;    ///< Screen the window is on, for the readout.
     Target placeHover_, placePressed_;
     D2D1_RECT_F placeOk_{}, placeCancel_{};
+    /** \name Number fields of the placement window: left, top, width, height
+     *  @{ */
+    HWND placeEdit_[4]{};          ///< Edit controls.
+    HWND placeSpin_[4]{};          ///< Up-down controls, buddies of the edits.
+    D2D1_RECT_F placeLabel_[4]{};  ///< Label left of each field, DIPs.
+    float placeFieldsTop_ = 0.0f;  ///< Top of the field rows, DIPs.
+    HFONT placeFont_ = nullptr;    ///< Font of the edits.
+    HBRUSH placeEditBrush_ = nullptr;  ///< Background of the edits.
+    bool placeEditBrushDark_ = false;  ///< Theme \ref placeEditBrush_ was made for.
+    bool placeFilling_ = false;    ///< Fields are being set by code.
+    bool placeDirty_[4]{};         ///< Field typed into and not applied yet.
+    bool placeApplying_ = false;   ///< ApplyZone of typed values is running.
+    bool placeTyped_ = false;      ///< placeValue_ came from the fields.
+    RECT placeTypedRect_{};        ///< Window rectangle the typed values produced.
+    HMONITOR placeHMonitor_ = nullptr;  ///< Screen the window is on.
+    /** @} */
     D2D1_RECT_F backRect_{};       ///< "Layouts" of the breadcrumb, window coordinates.
     /// Zones of the layout in the editor before each change, newest last.
     std::vector<std::vector<PercentRect>> undo_;
@@ -1039,6 +1087,7 @@ void SettingsWindow::ApplyTheme() {
     SetDarkTitle(hwnd_, theme_.dark);
     if (placer_) {
         SetDarkTitle(placer_, theme_.dark);
+        ThemePlacerFields();
         ::InvalidateRect(placer_, nullptr, FALSE);
     }
     Invalidate();
@@ -2616,13 +2665,16 @@ void SettingsWindow::OpenPlacer(size_t monitor, int zone) {
     const PercentRect start = existing ? l->zones[static_cast<size_t>(zone)]
                                        : PercentRect{33.33, 25.0, 33.34, 50.0};
     placeHover_ = placePressed_ = Target{};
+    placeTyped_ = false;
+    for (bool& d : placeDirty_) d = false;
 
     // Created on the target screen right away, so it already has that
     // screen's DPI when ApplyZone sizes it there.
     const MonitorEntry& m = monitors_[monitor];
     const std::wstring title =
         (existing ? L"Zone " + std::to_wstring(zone + 1) : std::wstring(L"New zone")) + L" - " + l->name;
-    placer_ = ::CreateWindowExW(WS_EX_TOPMOST, kPlacerClass, title.c_str(), WS_OVERLAPPEDWINDOW,
+    placer_ = ::CreateWindowExW(WS_EX_TOPMOST, kPlacerClass, title.c_str(),
+                                WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
                                 m.work.left + 40, m.work.top + 40, 480, 320, hwnd_, nullptr,
                                 instance_, this);
     if (!placer_) {
@@ -2633,6 +2685,7 @@ void SettingsWindow::OpenPlacer(size_t monitor, int zone) {
     placerDpi_ = DpiForWindowCompat(placer_);
     placerMica_ = SetBackdrop(placer_);
     SetDarkTitle(placer_, theme_.dark);
+    CreatePlacerFields();
 
     ::ShowWindow(placer_, SW_SHOWNORMAL);
     const Zone z{start.left, start.top, start.width, start.height};
@@ -2673,11 +2726,19 @@ void SettingsWindow::ClosePlacer(bool accept) {
 }
 
 void SettingsWindow::UpdatePlacerReadout() {
-    if (!placer_) return;
+    if (!placer_ || placeApplying_) return;
     Zone z;
     HMONITOR monitor = nullptr;
     placeValid_ = ZoneFromWindow(placer_, ConfigStore::Instance().current().useWorkArea, z, &monitor);
-    if (placeValid_) {
+    if (monitor) placeHMonitor_ = monitor;
+
+    // Typed values stand as typed for as long as the window stays where they
+    // put it; moving or resizing it by hand measures again.
+    RECT now{};
+    ::GetWindowRect(placer_, &now);
+    if (placeTyped_ && !::EqualRect(&now, &placeTypedRect_)) placeTyped_ = false;
+
+    if (placeValid_ && !placeTyped_) {
         // Hands are not precise to the pixel: every edge goes to the nearest
         // whole percent, or to a quarter, third or half within one percent.
         const double l = layoutedit::Snap(z.left);
@@ -2692,7 +2753,241 @@ void SettingsWindow::UpdatePlacerReadout() {
             placeMonitor_ = L"Screen " + std::to_wstring(m.index) + L" (" + m.shortDevice() + L")";
         }
     }
+    FillPlacerFields();
     ::InvalidateRect(placer_, nullptr, FALSE);
+}
+
+namespace {
+constexpr int kPlaceEditId = 200;   ///< First edit control id; +0..3.
+constexpr int kPlaceSpinId = 210;   ///< First up-down control id; +0..3.
+constexpr float kPlaceLabelW = 56.0f;  ///< Label column of a field, DIPs.
+constexpr float kPlaceEditW = 92.0f;   ///< Edit plus spinner, DIPs.
+constexpr float kPlaceEditH = 30.0f;   ///< Height of a field, DIPs.
+constexpr float kPlaceGroupGap = 16.0f;  ///< Between two fields, DIPs.
+const wchar_t* const kPlaceLabels[4] = {L"Left", L"Top", L"Width", L"Height"};
+}  // namespace
+
+void SettingsWindow::CreatePlacerFields() {
+    INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_UPDOWN_CLASS | ICC_STANDARD_CLASSES};
+    ::InitCommonControlsEx(&icc);
+    for (int i = 0; i < 4; ++i) {
+        placeEdit_[i] = ::CreateWindowExW(
+            WS_EX_CLIENTEDGE, L"EDIT", L"",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | ES_RIGHT, 0, 0, 10, 10, placer_,
+            reinterpret_cast<HMENU>(static_cast<INT_PTR>(kPlaceEditId + i)), instance_, nullptr);
+        placeSpin_[i] = ::CreateWindowExW(
+            0, UPDOWN_CLASSW, nullptr,
+            WS_CHILD | WS_VISIBLE | UDS_ALIGNRIGHT | UDS_ARROWKEYS | UDS_HOTTRACK | UDS_NOTHOUSANDS,
+            0, 0, 0, 0, placer_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kPlaceSpinId + i)),
+            instance_, nullptr);
+        if (!placeEdit_[i] || !placeSpin_[i]) continue;
+        // The range only fixes the direction: up means more. The value lives
+        // in the edit, as a decimal, and UDN_DELTAPOS does the stepping.
+        ::SendMessageW(placeSpin_[i], UDM_SETRANGE32, 0, 100);
+        ::SendMessageW(placeSpin_[i], UDM_SETPOS32, 0, 50);
+        ::SetWindowSubclass(placeEdit_[i], &SettingsWindow::PlacerEditProc, 1,
+                            static_cast<DWORD_PTR>(i));
+    }
+    ThemePlacerFields();
+    LayoutPlacer();
+}
+
+void SettingsWindow::ThemePlacerFields() {
+    if (placeFont_) ::DeleteObject(placeFont_);
+    placeFont_ = ::CreateFontW(-MulDiv(14, static_cast<int>(placerDpi_), 96), 0, 0, 0, FW_NORMAL,
+                               FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                               CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH,
+                               L"Segoe UI Variable Text");
+    for (int i = 0; i < 4; ++i) {
+        if (placeEdit_[i]) {
+            ::SendMessageW(placeEdit_[i], WM_SETFONT, reinterpret_cast<WPARAM>(placeFont_), TRUE);
+            ThemeControl(placeEdit_[i], theme_.dark, L"DarkMode_CFD");
+        }
+        if (placeSpin_[i]) ThemeControl(placeSpin_[i], theme_.dark, L"DarkMode_Explorer");
+    }
+    if (placeEditBrush_) {
+        ::DeleteObject(placeEditBrush_);
+        placeEditBrush_ = nullptr;
+    }
+}
+
+void SettingsWindow::LayoutPlacer() {
+    if (!placer_) return;
+    RECT rc{};
+    ::GetClientRect(placer_, &rc);
+    const float scale = static_cast<float>(placerDpi_) / 96.0f;
+    const float width = static_cast<float>(rc.right) / scale;
+    const float height = static_cast<float>(rc.bottom) / scale;
+
+    // Buttons bottom right; OK is the accent button, as in a Windows dialog.
+    const float bw = 96.0f;
+    placeOk_ = D2D1::RectF(width - 16.0f - bw, height - 16.0f - kControlHeight, width - 16.0f,
+                           height - 16.0f);
+    placeCancel_ = D2D1::RectF(placeOk_.left - 8.0f - bw, placeOk_.top, placeOk_.left - 8.0f,
+                               placeOk_.bottom);
+
+    // The four fields above the buttons: one row if it fits, else two.
+    const float group = kPlaceLabelW + kPlaceEditW;
+    const bool oneRow = width - 32.0f >= 4.0f * group + 3.0f * kPlaceGroupGap;
+    const int perRow = oneRow ? 4 : 2;
+    const int rows = oneRow ? 1 : 2;
+    const float rowW = static_cast<float>(perRow) * group + static_cast<float>(perRow - 1) * kPlaceGroupGap;
+    const float left0 = std::max(16.0f, (width - rowW) / 2.0f);
+    placeFieldsTop_ = placeOk_.top - 20.0f - static_cast<float>(rows) * kPlaceEditH -
+                      static_cast<float>(rows - 1) * 8.0f;
+
+    for (int i = 0; i < 4; ++i) {
+        const float x = left0 + static_cast<float>(i % perRow) * (group + kPlaceGroupGap);
+        const float y = placeFieldsTop_ + static_cast<float>(i / perRow) * (kPlaceEditH + 8.0f);
+        placeLabel_[i] = D2D1::RectF(x, y, x + kPlaceLabelW - 8.0f, y + kPlaceEditH);
+        if (!placeEdit_[i]) continue;
+        ::MoveWindow(placeEdit_[i], static_cast<int>((x + kPlaceLabelW) * scale),
+                     static_cast<int>(y * scale), static_cast<int>(kPlaceEditW * scale),
+                     static_cast<int>(kPlaceEditH * scale), TRUE);
+        // Attaching again puts the spinner beside the moved edit.
+        if (placeSpin_[i]) {
+            ::SendMessageW(placeSpin_[i], UDM_SETBUDDY, reinterpret_cast<WPARAM>(placeEdit_[i]), 0);
+        }
+    }
+}
+
+void SettingsWindow::FillPlacerFields() {
+    if (!placeEdit_[0]) return;
+    const double values[4] = {placeValue_.left, placeValue_.top, placeValue_.width,
+                              placeValue_.height};
+    placeFilling_ = true;
+    for (int i = 0; i < 4; ++i) {
+        if (!placeEdit_[i] || placeDirty_[i]) continue;
+        const std::wstring text = placeValid_ ? json::NumberLiteral(values[i]) : std::wstring();
+        wchar_t current[64]{};
+        ::GetWindowTextW(placeEdit_[i], current, 64);
+        // Only on a real change, or the caret jumps while the user looks at it.
+        if (text != current) ::SetWindowTextW(placeEdit_[i], text.c_str());
+    }
+    placeFilling_ = false;
+}
+
+void SettingsWindow::RevertPlacerFields() {
+    for (bool& d : placeDirty_) d = false;
+    FillPlacerFields();
+}
+
+bool SettingsWindow::ApplyPlacerFields() {
+    if (!placer_) return false;
+    double values[4] = {placeValue_.left, placeValue_.top, placeValue_.width, placeValue_.height};
+    for (int i = 0; i < 4; ++i) {
+        if (!placeEdit_[i]) return false;
+        wchar_t text[64]{};
+        ::GetWindowTextW(placeEdit_[i], text, 64);
+        for (wchar_t* c = text; *c; ++c) {
+            if (*c == L',') *c = L'.';  // a German keyboard types a comma
+        }
+        wchar_t* end = nullptr;
+        const double v = std::wcstod(text, &end);
+        while (end && *end == L' ') ++end;
+        if (end == text || (end && *end && *end != L'%')) {
+            ::MessageBeep(MB_ICONWARNING);
+            ::SetFocus(placeEdit_[i]);
+            ::SendMessageW(placeEdit_[i], EM_SETSEL, 0, -1);
+            return false;
+        }
+        values[i] = v;
+    }
+    // Width and height need some size; left and top may reach a neighbour
+    // screen, as zones in the file may.
+    values[0] = std::clamp(values[0], -100.0, 199.0);
+    values[1] = std::clamp(values[1], -100.0, 199.0);
+    values[2] = std::clamp(values[2], 1.0, 300.0);
+    values[3] = std::clamp(values[3], 1.0, 300.0);
+
+    HMONITOR monitor = placeHMonitor_ ? placeHMonitor_
+                                      : ::MonitorFromWindow(placer_, MONITOR_DEFAULTTONEAREST);
+    const Zone z{values[0], values[1], values[2], values[3]};
+    placeApplying_ = true;
+    const bool moved = ApplyZone(placer_, z, monitor, ConfigStore::Instance().current().useWorkArea);
+    placeApplying_ = false;
+
+    placeValue_ = PercentRect{values[0], values[1], values[2], values[3]};
+    placeValid_ = true;
+    placeTyped_ = true;
+    ::GetWindowRect(placer_, &placeTypedRect_);
+    for (bool& d : placeDirty_) d = false;
+    if (!moved) WRITE_WARNING_LOG(L"Placement window could not take the typed zone", L"");
+    UpdatePlacerReadout();
+    return true;
+}
+
+void SettingsWindow::StepPlacerField(int field, int delta) {
+    if (field < 0 || field > 3 || !placeEdit_[field]) return;
+    wchar_t text[64]{};
+    ::GetWindowTextW(placeEdit_[field], text, 64);
+    for (wchar_t* c = text; *c; ++c) {
+        if (*c == L',') *c = L'.';
+    }
+    wchar_t* end = nullptr;
+    double v = std::wcstod(text, &end);
+    if (end == text) {
+        const double values[4] = {placeValue_.left, placeValue_.top, placeValue_.width,
+                                  placeValue_.height};
+        v = values[field];
+    }
+    // Whole percents: from 33.33 one step up is 34, down is 33.
+    v = delta > 0 ? std::floor(v + 1e-9) + delta : std::ceil(v - 1e-9) + delta;
+    const std::wstring next = json::NumberLiteral(v);
+    placeFilling_ = true;
+    ::SetWindowTextW(placeEdit_[field], next.c_str());
+    placeFilling_ = false;
+    placeDirty_[field] = true;
+    ApplyPlacerFields();
+}
+
+LRESULT CALLBACK SettingsWindow::PlacerEditProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
+                                                UINT_PTR, DWORD_PTR data) {
+    SettingsWindow& self = Instance();
+    const int field = static_cast<int>(data);
+    switch (msg) {
+    case WM_KEYDOWN:
+        if (wParam == VK_RETURN) {
+            // Enter takes typed values; with nothing typed it is the OK of
+            // the window. Posted, because OK destroys this very control.
+            if (std::any_of(std::begin(self.placeDirty_), std::end(self.placeDirty_),
+                            [](bool d) { return d; })) {
+                self.ApplyPlacerFields();
+            } else if (self.placer_) {
+                ::PostMessageW(self.placer_, WM_KEYDOWN, VK_RETURN, 0);
+            }
+            return 0;
+        }
+        if (wParam == VK_ESCAPE) {
+            if (std::any_of(std::begin(self.placeDirty_), std::end(self.placeDirty_),
+                            [](bool d) { return d; })) {
+                self.RevertPlacerFields();
+            } else if (self.placer_) {
+                ::PostMessageW(self.placer_, WM_KEYDOWN, VK_ESCAPE, 0);
+            }
+            return 0;
+        }
+        if (wParam == VK_TAB) {
+            const bool back = ::GetKeyState(VK_SHIFT) < 0;
+            const int next = (field + (back ? 3 : 1)) % 4;
+            if (self.placeEdit_[next]) {
+                ::SetFocus(self.placeEdit_[next]);
+                ::SendMessageW(self.placeEdit_[next], EM_SETSEL, 0, -1);
+            }
+            return 0;
+        }
+        break;
+    case WM_CHAR:
+        // Handled on WM_KEYDOWN; swallow them here, or the edit beeps.
+        if (wParam == L'\r' || wParam == 0x1B || wParam == L'\t') return 0;
+        break;
+    case WM_NCDESTROY:
+        ::RemoveWindowSubclass(hwnd, &SettingsWindow::PlacerEditProc, 1);
+        break;
+    default:
+        break;
+    }
+    return ::DefSubclassProc(hwnd, msg, wParam, lParam);
 }
 
 void SettingsWindow::PaintPlacer() {
@@ -2734,12 +3029,7 @@ void SettingsWindow::PaintPlacer() {
         Text(text, format, D2D1::RectF(cx - w / 2.0f, top, cx + w / 2.0f + 1.0f, top + h), color);
     };
 
-    // Buttons bottom right; OK is the accent button, as in a Windows dialog.
-    const float bw = 96.0f;
-    placeOk_ = D2D1::RectF(size.width - 16.0f - bw, size.height - 16.0f - kControlHeight,
-                           size.width - 16.0f, size.height - 16.0f);
-    placeCancel_ = D2D1::RectF(placeOk_.left - 8.0f - bw, placeOk_.top, placeOk_.left - 8.0f,
-                               placeOk_.bottom);
+    // Buttons and fields are laid out by LayoutPlacer on every size change.
     const Target ok{Target::Control, 0};
     const Target cancel{Target::Control, 1};
     {
@@ -2765,7 +3055,14 @@ void SettingsWindow::PaintPlacer() {
                   json::NumberLiteral(placeValue_.width) + L" × " +
                   json::NumberLiteral(placeValue_.height) + L" %";
     }
-    const float avail = placeOk_.top - 12.0f;
+    for (int i = 0; i < 4; ++i) {
+        const float w = TextWidth(kPlaceLabels[i], fmtBody_.get());
+        const D2D1_RECT_F& r = placeLabel_[i];
+        Text(kPlaceLabels[i], fmtBody_.get(), D2D1::RectF(r.right - w, r.top, r.right + 1.0f, r.bottom),
+             theme_.textSecondary);
+    }
+
+    const float avail = placeFieldsTop_ - 12.0f;
     const bool roomy = avail >= 150.0f;
     const float block = roomy ? 44.0f + 24.0f + 24.0f + 20.0f + 28.0f : 44.0f + 24.0f;
     float y = std::max(8.0f, (avail - block) / 2.0f);
@@ -2780,7 +3077,7 @@ void SettingsWindow::PaintPlacer() {
     if (roomy) {
         centred(placeMonitor_, fmtCaption_.get(), y, 20.0f, theme_.textSecondary);
         y += 28.0f;
-        centred(L"Move and resize this window to where the zone belongs.", fmtCaption_.get(), y,
+        centred(L"Move and resize this window, or type the values in percent.", fmtCaption_.get(), y,
                 20.0f, theme_.textSecondary);
     }
 
@@ -2823,8 +3120,45 @@ LRESULT SettingsWindow::HandlePlacer(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         return 1;
     case WM_SIZE:
         if (placerTarget_) placerTarget_->Resize(D2D1::SizeU(LOWORD(lParam), HIWORD(lParam)));
+        LayoutPlacer();
         UpdatePlacerReadout();
         return 0;
+    case WM_ENTERSIZEMOVE:
+        // Hands on the window: typed but not applied values give way.
+        for (bool& d : placeDirty_) d = false;
+        return 0;
+    case WM_CTLCOLOREDIT: {
+        HDC dc = reinterpret_cast<HDC>(wParam);
+        const COLORREF back = theme_.dark ? RGB(45, 45, 45) : RGB(255, 255, 255);
+        if (!placeEditBrush_ || placeEditBrushDark_ != theme_.dark) {
+            if (placeEditBrush_) ::DeleteObject(placeEditBrush_);
+            placeEditBrush_ = ::CreateSolidBrush(back);
+            placeEditBrushDark_ = theme_.dark;
+        }
+        ::SetTextColor(dc, theme_.dark ? RGB(255, 255, 255) : RGB(0, 0, 0));
+        ::SetBkColor(dc, back);
+        return reinterpret_cast<LRESULT>(placeEditBrush_);
+    }
+    case WM_NOTIFY: {
+        const auto* hdr = reinterpret_cast<const NMHDR*>(lParam);
+        if (hdr && hdr->code == UDN_DELTAPOS && hdr->idFrom >= kPlaceSpinId &&
+            hdr->idFrom < kPlaceSpinId + 4) {
+            const auto* ud = reinterpret_cast<const NMUPDOWN*>(lParam);
+            StepPlacerField(static_cast<int>(hdr->idFrom) - kPlaceSpinId, ud->iDelta > 0 ? 1 : -1);
+            return TRUE;  // the value lives in the edit, not in the spinner
+        }
+        break;
+    }
+    case WM_COMMAND: {
+        const int id = LOWORD(wParam);
+        if (id >= kPlaceEditId && id < kPlaceEditId + 4) {
+            const int field = id - kPlaceEditId;
+            if (HIWORD(wParam) == EN_CHANGE && !placeFilling_) placeDirty_[field] = true;
+            if (HIWORD(wParam) == EN_KILLFOCUS && placeDirty_[field]) ApplyPlacerFields();
+            return 0;
+        }
+        break;
+    }
     case WM_MOVE:
         UpdatePlacerReadout();
         return 0;
@@ -2833,9 +3167,11 @@ LRESULT SettingsWindow::HandlePlacer(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         if (placerTarget_) {
             placerTarget_->SetDpi(static_cast<float>(placerDpi_), static_cast<float>(placerDpi_));
         }
+        ThemePlacerFields();  // the font follows the DPI
         const auto* r = reinterpret_cast<const RECT*>(lParam);
         ::SetWindowPos(hwnd, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top,
                        SWP_NOZORDER | SWP_NOACTIVATE);
+        LayoutPlacer();
         return 0;
     }
     case WM_MOUSEMOVE: {
@@ -2853,6 +3189,7 @@ LRESULT SettingsWindow::HandlePlacer(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         ::InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     case WM_LBUTTONDOWN:
+        ::SetFocus(hwnd);  // out of a field, which applies what was typed
         placePressed_ = hit(lParam);
         if (placePressed_.type != Target::None) ::SetCapture(hwnd);
         ::InvalidateRect(hwnd, nullptr, FALSE);
@@ -2883,6 +3220,12 @@ LRESULT SettingsWindow::HandlePlacer(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         placerBrush_.Reset();
         placerTarget_.Reset();
         placer_ = nullptr;
+        for (int i = 0; i < 4; ++i) placeEdit_[i] = placeSpin_[i] = nullptr;  // children go with it
+        if (placeFont_) ::DeleteObject(placeFont_);
+        placeFont_ = nullptr;
+        if (placeEditBrush_) ::DeleteObject(placeEditBrush_);
+        placeEditBrush_ = nullptr;
+        placeHMonitor_ = nullptr;
         if (hwnd_) ::EnableWindow(hwnd_, TRUE);
         return 0;
     default:

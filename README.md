@@ -636,6 +636,12 @@ or to a quarter, third or half within one percent. Since it is an ordinary windo
 own flyout works on it: hover its minimize button and an existing zone is one click away.
 *Add zone* opens the same window for a new zone.
 
+The window also has four number fields — *Left*, *Top*, *Width*, *Height*, in percent — each
+with a spinner. Typed values take effect on Enter, Tab or leaving the field, and are kept
+exactly as typed (no snapping) until the window is moved by hand again; the spinners and the
+arrow keys step by whole percents. Esc in a field undoes what was typed there; with nothing
+typed, Enter and Esc are *OK* and *Cancel* as before.
+
 Sizes change only through that window and its *OK*; nothing in the preview can be dragged by
 accident. The buttons above split the chosen zone, remove it (a neighbour takes its place) or
 start over from a preset, and *Undo* (or Ctrl+Z) takes back the last zone change, as many
