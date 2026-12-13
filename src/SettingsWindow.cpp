@@ -1707,10 +1707,12 @@ LRESULT SettingsWindow::Handle(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
     }
 
     case WM_LBUTTONUP: {
-        if (::GetCapture() == hwnd_) ::ReleaseCapture();
-        const Target t = HitTest(ToDip(lParam));
+        // Read the pressed target before releasing the capture: ReleaseCapture
+        // sends WM_CAPTURECHANGED synchronously, and that clears pressed_.
         const Target was = pressed_;
         pressed_ = Target{};
+        if (::GetCapture() == hwnd_) ::ReleaseCapture();
+        const Target t = HitTest(ToDip(lParam));
         Invalidate();
         if (t.type != Target::None && t == was) Activate(t);
         return 0;
