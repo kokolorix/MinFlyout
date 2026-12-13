@@ -17,8 +17,9 @@
  * The configuration file stays the only place the settings live. Every change
  * is written into it at once - the way Windows Settings has no OK button - and
  * only the characters of that one value change; comments and layout stay (see
- * \ref mfly::ConfigStore::Write). Layouts and zones are not edited here; the
- * window links to the file for those.
+ * \ref mfly::ConfigStore::Write). The Layouts page is the exception: it
+ * edits the layouts with their screens and zones and writes each of the two
+ * layout arrays as a whole (see \ref mfly::layoutedit).
  */
 #pragma once
 

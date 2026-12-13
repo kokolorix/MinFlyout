@@ -102,6 +102,9 @@
     <ClCompile Include="src\JsonEdit.cpp">
       <Filter>Configuration</Filter>
     </ClCompile>
+    <ClCompile Include="src\LayoutEdit.cpp">
+      <Filter>Configuration</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\AboutDialog.h">
@@ -180,6 +183,9 @@
       <Filter>Configuration</Filter>
     </ClInclude>
     <ClInclude Include="src\JsonEdit.h">
+      <Filter>Configuration</Filter>
+    </ClInclude>
+    <ClInclude Include="src\LayoutEdit.h">
       <Filter>Configuration</Filter>
     </ClInclude>
   </ItemGroup>

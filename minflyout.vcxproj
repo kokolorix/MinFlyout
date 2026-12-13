@@ -94,6 +94,7 @@ if exist P:\Sachen\SW\Tools\$(ProjectName)\$(Platform) (
     <ClCompile Include="src\ItemRegistry.cpp" />
     <ClCompile Include="src\Json.cpp" />
     <ClCompile Include="src\JsonEdit.cpp" />
+    <ClCompile Include="src\LayoutEdit.cpp" />
     <ClCompile Include="src\Log.cpp" />
     <ClCompile Include="src\Monitors.cpp" />
     <ClCompile Include="src\MonitorSelector.cpp" />
@@ -122,6 +123,7 @@ if exist P:\Sachen\SW\Tools\$(ProjectName)\$(Platform) (
     <ClInclude Include="src\ItemRegistry.h" />
     <ClInclude Include="src\Json.h" />
     <ClInclude Include="src\JsonEdit.h" />
+    <ClInclude Include="src\LayoutEdit.h" />
     <ClInclude Include="src\Log.h" />
     <ClInclude Include="src\Monitors.h" />
     <ClInclude Include="src\MonitorSelector.h" />

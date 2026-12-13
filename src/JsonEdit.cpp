@@ -246,6 +246,29 @@ void InsertMember(std::wstring& s, const ObjectInfo& info, const std::wstring& m
     }
 }
 
+/**
+ * \brief Fits a multi-line literal into the file.
+ *
+ * Every line after the first gets \p indent in front, and the line breaks
+ * become the ones the file uses, so a generated array sits at the depth of
+ * its key and a CRLF file stays CRLF.
+ */
+std::wstring Reindent(std::wstring_view literal, const std::wstring& indent,
+                      const std::wstring& nl) {
+    std::wstring out;
+    out.reserve(literal.size() + 16);
+    for (const wchar_t c : literal) {
+        if (c == L'\r') continue;
+        if (c == L'\n') {
+            out += nl;
+            out += indent;
+        } else {
+            out += c;
+        }
+    }
+    return out;
+}
+
 /// Recursive part of \ref SetValue.
 bool SetIn(std::wstring& s, size_t open, const std::vector<std::wstring>& path, size_t depth,
            std::wstring_view literal, std::wstring* error) {
@@ -264,9 +287,12 @@ bool SetIn(std::wstring& s, size_t open, const std::vector<std::wstring>& path, 
         if (m.key == key) found = &m;
     }
 
+    const std::wstring nl = NewlineOf(s);
+
     if (found) {
         if (lastKey) {
-            s.replace(found->valueStart, found->valueEnd - found->valueStart, literal);
+            const std::wstring fitted = Reindent(literal, IndentOf(s, found->keyStart), nl);
+            s.replace(found->valueStart, found->valueEnd - found->valueStart, fitted);
             return true;
         }
         if (found->valueStart >= s.size() || s[found->valueStart] != L'{') {
@@ -276,8 +302,11 @@ bool SetIn(std::wstring& s, size_t open, const std::vector<std::wstring>& path, 
         return SetIn(s, found->valueStart, path, depth + 1, literal, error);
     }
 
-    // Missing: build the value from the inside out and append it here.
-    std::wstring value(literal);
+    // Missing: build the value from the inside out and append it here, at
+    // the depth of its future siblings.
+    const std::wstring indent = info.members.empty() ? IndentOf(s, info.open) + L"  "
+                                                     : IndentOf(s, info.members.back().keyStart);
+    std::wstring value = Reindent(literal, indent, nl);
     for (size_t k = path.size() - 1; k > depth; --k) {
         value = L"{ " + Quote(path[k]) + L": " + value + L" }";
     }

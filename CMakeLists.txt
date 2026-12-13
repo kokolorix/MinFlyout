@@ -59,6 +59,7 @@ add_executable(minflyout WIN32
     src/SettingsWindow.cpp
     src/Json.cpp
     src/JsonEdit.cpp
+    src/LayoutEdit.cpp
     src/Log.cpp
     src/Monitors.cpp
     src/MonitorSelector.cpp
@@ -152,10 +153,12 @@ endif()
 
 add_test(NAME hotkey COMMAND hotkey_tests)
 
-# The in-place JSONC edits the settings window writes with, same arrangement.
+# The in-place JSONC edits and the layout editor arithmetic of the settings
+# window, same arrangement.
 add_executable(jsonedit_tests
     tests/JsonEditTest.cpp
     src/JsonEdit.cpp
+    src/LayoutEdit.cpp
     src/Json.cpp
 )
 target_include_directories(jsonedit_tests PRIVATE src)

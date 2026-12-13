@@ -596,8 +596,8 @@ it off — worth knowing if `%APPDATA%` is redirected to a share that reports no
 ### The settings window
 
 *Settings...* in the tray menu (also a double click on the tray icon) opens a window built
-after the Windows 11 Settings app: pages on the left (*General*, *Window resizing*, *Touch*,
-*Advanced*), the settings as cards with toggle switches and drop-downs on the right, on the
+after the Windows 11 Settings app: pages on the left (*General*, *Layouts*, *Window resizing*,
+*Touch*, *Advanced*), the settings as cards with toggle switches and drop-downs on the right, on the
 Mica backdrop from Windows 11 22H2 on and with a solid background before that. It follows the
 light or dark app mode and the accent colour, also when either is changed while it is open.
 
@@ -609,7 +609,20 @@ not parse is never written; the window shows the error and a button that opens t
 Values that none of the drop-down entries match, typed into the file by hand, appear as an
 extra *custom* entry instead of being snapped to the nearest one.
 
-Layouts and zones are not edited in the window; they stay in the file.
+The *Layouts* page lists the flyout layouts and the touch layouts, each with a miniature,
+the screens it is meant for and buttons to move it up or down or delete it (a second click
+confirms; there is no undo). A click opens the layout: its name, the screens it is offered on
+(all of them, or any mix of primary, the other screens, a particular connected screen by
+device name, or every screen of a resolution), and its zones on a canvas in the proportions of
+that screen. Dragging the line between two zones moves it for every zone along it, snapping to
+quarters, thirds and halves; the buttons above split the chosen zone, remove it (a neighbour
+takes its place) or start over from a preset. Each change is written when the mouse button
+goes up.
+
+The layout arrays are written as a whole, in the style of the template. Comments *inside*
+`"layouts"` or `"touch.layouts"` are therefore lost the first time a layout is changed in the
+window; everything outside the array stays as it was. Zones reaching onto a neighbouring
+screen are kept, but the canvas only shows the part on this one.
 
 The window is drawn with Direct2D and DirectWrite, which are part of Windows, so there is no
 WinUI or Windows App SDK dependency and MinGW builds it like the rest. The drop-down lists are
@@ -635,6 +648,7 @@ popup menus, dark in dark mode through the same mechanism as the tray menu.
 | `src/AboutDialog.*` | the About dialog: version, commit, every key and gesture |
 | `src/SettingsWindow.*` | the Windows 11 style settings window, Direct2D on Mica |
 | `src/JsonEdit.*` | changes one value in the JSONC text, comments untouched; free of Windows dependencies |
+| `src/LayoutEdit.*` | moving lines between zones, split, remove, presets, layouts to JSONC; free of Windows dependencies |
 | `src/Hotkey.*` | `"Ctrl+Alt+Z"` to modifier mask and key code and back; free of Windows dependencies |
 | `src/ConfigWatcher.*` | watches the folder, debounces, posts one message per save |
 | `src/SettingsBackup.*` | the settings share and the Beyond Compare lookup, probed off the UI thread |
@@ -648,7 +662,7 @@ popup menus, dark in dark mode through the same mechanism as the tray menu.
 | `tests/SelectorTest.cpp` | 33 checks for the monitor selectors |
 | `tests/GeometryTest.cpp` | 57 checks for the caption button arithmetic |
 | `tests/OverlayGeometryTest.cpp` | 31 checks for the overlay arithmetic |
-| `tests/JsonEditTest.cpp` | 23 checks for the in-place JSONC edits |
+| `tests/JsonEditTest.cpp` | 48 checks for the in-place JSONC edits and the layout editor arithmetic |
 | `docs/` | Doxygen main page, module groups, helper project `docs.vcxproj` |
 | `res/` | application icon (`minflyout.ico`, `icon.svg`), resource file, manifest |
 | `tools/build_icon.py` | generates the `.ico` from code – change motif or color here |

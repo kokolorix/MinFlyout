@@ -30,6 +30,10 @@ namespace mfly::json {
  * object is created the same way. If a key on the way exists but is not an
  * object, nothing is changed.
  *
+ * A literal may span several lines, written with \c \\n and no indentation
+ * of its own: every line after the first is indented like the key, and the
+ * line breaks follow the file.
+ *
  * \param[in,out] text    The JSONC document; changed only on success.
  * \param[in]     path    Keys from the root object down; not empty.
  * \param[in]     literal The new value as JSON text, e.g. \c true, \c 10 or
