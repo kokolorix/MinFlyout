@@ -636,8 +636,9 @@ or to a quarter, third or half within one percent. Since it is an ordinary windo
 own flyout works on it: hover its minimize button and an existing zone is one click away.
 *Add zone* opens the same window for a new zone.
 
-The window also has four number fields — *Left*, *Top*, *Width*, *Height*, in percent — each
-with a spinner. Typed values take effect on Enter, Tab or leaving the field, and are kept
+The window also has four number fields with spinners, one at each of its edges: the left
+field holds the left edge, the top field the top edge, and so on, all in percent of the
+screen. They show the current values while the window is moved. Typed values take effect on Enter, Tab or leaving the field, and are kept
 exactly as typed (no snapping) until the window is moved by hand again; the spinners and the
 arrow keys step by whole percents. Esc in a field undoes what was typed there; with nothing
 typed, Enter and Esc are *OK* and *Cancel* as before.

@@ -843,12 +843,12 @@ private:
     std::wstring placeMonitor_;    ///< Screen the window is on, for the readout.
     Target placeHover_, placePressed_;
     D2D1_RECT_F placeOk_{}, placeCancel_{};
-    /** \name Number fields of the placement window: left, top, width, height
+    /** \name Number fields of the placement window: left, top, right and bottom
+     *  edge, each sitting at the edge of the window it stands for
      *  @{ */
     HWND placeEdit_[4]{};          ///< Edit controls.
     HWND placeSpin_[4]{};          ///< Up-down controls, buddies of the edits.
-    D2D1_RECT_F placeLabel_[4]{};  ///< Label left of each field, DIPs.
-    float placeFieldsTop_ = 0.0f;  ///< Top of the field rows, DIPs.
+    D2D1_RECT_F placeField_[4]{};  ///< Where each field sits, DIPs.
     HFONT placeFont_ = nullptr;    ///< Font of the edits.
     HBRUSH placeEditBrush_ = nullptr;  ///< Background of the edits.
     bool placeEditBrushDark_ = false;  ///< Theme \ref placeEditBrush_ was made for.
@@ -2764,23 +2764,37 @@ constexpr float kPlaceLabelW = 56.0f;  ///< Label column of a field, DIPs.
 constexpr float kPlaceEditW = 92.0f;   ///< Edit plus spinner, DIPs.
 constexpr float kPlaceEditH = 30.0f;   ///< Height of a field, DIPs.
 constexpr float kPlaceGroupGap = 16.0f;  ///< Between two fields, DIPs.
-const wchar_t* const kPlaceLabels[4] = {L"Left", L"Top", L"Width", L"Height"};
+
+/// The four edges of a zone in field order: left, top, right, bottom.
+void EdgesOf(const PercentRect& z, double out[4]) {
+    out[0] = z.left;
+    out[1] = z.top;
+    out[2] = z.left + z.width;
+    out[3] = z.top + z.height;
+}
 }  // namespace
 
 void SettingsWindow::CreatePlacerFields() {
     INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_UPDOWN_CLASS | ICC_STANDARD_CLASSES};
     ::InitCommonControlsEx(&icc);
     for (int i = 0; i < 4; ++i) {
+        // WS_EX_LAYERED with full opacity: the window extends its frame into
+        // the client area for Mica, and there GDI pixels carry alpha 0 - DWM
+        // adds them to the backdrop, so black text vanished on a light Mica.
+        // A layered child (Windows 8 and later) is composited as its own
+        // opaque surface instead.
         placeEdit_[i] = ::CreateWindowExW(
-            WS_EX_CLIENTEDGE, L"EDIT", L"",
+            WS_EX_CLIENTEDGE | WS_EX_LAYERED, L"EDIT", L"",
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | ES_RIGHT, 0, 0, 10, 10, placer_,
             reinterpret_cast<HMENU>(static_cast<INT_PTR>(kPlaceEditId + i)), instance_, nullptr);
         placeSpin_[i] = ::CreateWindowExW(
-            0, UPDOWN_CLASSW, nullptr,
+            WS_EX_LAYERED, UPDOWN_CLASSW, nullptr,
             WS_CHILD | WS_VISIBLE | UDS_ALIGNRIGHT | UDS_ARROWKEYS | UDS_HOTTRACK | UDS_NOTHOUSANDS,
             0, 0, 0, 0, placer_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kPlaceSpinId + i)),
             instance_, nullptr);
         if (!placeEdit_[i] || !placeSpin_[i]) continue;
+        ::SetLayeredWindowAttributes(placeEdit_[i], 0, 255, LWA_ALPHA);
+        ::SetLayeredWindowAttributes(placeSpin_[i], 0, 255, LWA_ALPHA);
         // The range only fixes the direction: up means more. The value lives
         // in the edit, as a decimal, and UDN_DELTAPOS does the stepping.
         ::SendMessageW(placeSpin_[i], UDM_SETRANGE32, 0, 100);
@@ -2826,24 +2840,26 @@ void SettingsWindow::LayoutPlacer() {
     placeCancel_ = D2D1::RectF(placeOk_.left - 8.0f - bw, placeOk_.top, placeOk_.left - 8.0f,
                                placeOk_.bottom);
 
-    // The four fields above the buttons: one row if it fits, else two.
-    const float group = kPlaceLabelW + kPlaceEditW;
-    const bool oneRow = width - 32.0f >= 4.0f * group + 3.0f * kPlaceGroupGap;
-    const int perRow = oneRow ? 4 : 2;
-    const int rows = oneRow ? 1 : 2;
-    const float rowW = static_cast<float>(perRow) * group + static_cast<float>(perRow - 1) * kPlaceGroupGap;
-    const float left0 = std::max(16.0f, (width - rowW) / 2.0f);
-    placeFieldsTop_ = placeOk_.top - 20.0f - static_cast<float>(rows) * kPlaceEditH -
-                      static_cast<float>(rows - 1) * 8.0f;
+    // Each field at the edge it stands for: left and right in the middle of
+    // their side, top at the top, bottom at the bottom - beside the buttons
+    // if there is room, above them otherwise.
+    const float ew = kPlaceEditW;
+    const float eh = kPlaceEditH;
+    const float cx = width / 2.0f;
+    const float cy = (height - kControlHeight - 16.0f) / 2.0f;
+    placeField_[0] = D2D1::RectF(12.0f, cy - eh / 2.0f, 12.0f + ew, cy + eh / 2.0f);
+    placeField_[2] = D2D1::RectF(width - 12.0f - ew, cy - eh / 2.0f, width - 12.0f, cy + eh / 2.0f);
+    placeField_[1] = D2D1::RectF(cx - ew / 2.0f, 12.0f, cx + ew / 2.0f, 12.0f + eh);
+    const float bottomTop = cx + ew / 2.0f + 8.0f <= placeCancel_.left
+                                ? placeOk_.top + (kControlHeight - eh) / 2.0f
+                                : placeOk_.top - 8.0f - eh;
+    placeField_[3] = D2D1::RectF(cx - ew / 2.0f, bottomTop, cx + ew / 2.0f, bottomTop + eh);
 
     for (int i = 0; i < 4; ++i) {
-        const float x = left0 + static_cast<float>(i % perRow) * (group + kPlaceGroupGap);
-        const float y = placeFieldsTop_ + static_cast<float>(i / perRow) * (kPlaceEditH + 8.0f);
-        placeLabel_[i] = D2D1::RectF(x, y, x + kPlaceLabelW - 8.0f, y + kPlaceEditH);
         if (!placeEdit_[i]) continue;
-        ::MoveWindow(placeEdit_[i], static_cast<int>((x + kPlaceLabelW) * scale),
-                     static_cast<int>(y * scale), static_cast<int>(kPlaceEditW * scale),
-                     static_cast<int>(kPlaceEditH * scale), TRUE);
+        const D2D1_RECT_F& f = placeField_[i];
+        ::MoveWindow(placeEdit_[i], static_cast<int>(f.left * scale), static_cast<int>(f.top * scale),
+                     static_cast<int>(ew * scale), static_cast<int>(eh * scale), TRUE);
         // Attaching again puts the spinner beside the moved edit.
         if (placeSpin_[i]) {
             ::SendMessageW(placeSpin_[i], UDM_SETBUDDY, reinterpret_cast<WPARAM>(placeEdit_[i]), 0);
@@ -2853,8 +2869,8 @@ void SettingsWindow::LayoutPlacer() {
 
 void SettingsWindow::FillPlacerFields() {
     if (!placeEdit_[0]) return;
-    const double values[4] = {placeValue_.left, placeValue_.top, placeValue_.width,
-                              placeValue_.height};
+    double values[4];
+    EdgesOf(placeValue_, values);
     placeFilling_ = true;
     for (int i = 0; i < 4; ++i) {
         if (!placeEdit_[i] || placeDirty_[i]) continue;
@@ -2874,7 +2890,8 @@ void SettingsWindow::RevertPlacerFields() {
 
 bool SettingsWindow::ApplyPlacerFields() {
     if (!placer_) return false;
-    double values[4] = {placeValue_.left, placeValue_.top, placeValue_.width, placeValue_.height};
+    double values[4];
+    EdgesOf(placeValue_, values);
     for (int i = 0; i < 4; ++i) {
         if (!placeEdit_[i]) return false;
         wchar_t text[64]{};
@@ -2893,21 +2910,23 @@ bool SettingsWindow::ApplyPlacerFields() {
         }
         values[i] = v;
     }
-    // Width and height need some size; left and top may reach a neighbour
-    // screen, as zones in the file may.
+    // Edges may reach a neighbour screen, as zones in the file may, but the
+    // zone keeps at least one percent in each direction.
     values[0] = std::clamp(values[0], -100.0, 199.0);
     values[1] = std::clamp(values[1], -100.0, 199.0);
-    values[2] = std::clamp(values[2], 1.0, 300.0);
-    values[3] = std::clamp(values[3], 1.0, 300.0);
+    values[2] = std::clamp(values[2], values[0] + 1.0, 200.0);
+    values[3] = std::clamp(values[3], values[1] + 1.0, 200.0);
+    const double w = values[2] - values[0];
+    const double h = values[3] - values[1];
 
     HMONITOR monitor = placeHMonitor_ ? placeHMonitor_
                                       : ::MonitorFromWindow(placer_, MONITOR_DEFAULTTONEAREST);
-    const Zone z{values[0], values[1], values[2], values[3]};
+    const Zone z{values[0], values[1], w, h};
     placeApplying_ = true;
     const bool moved = ApplyZone(placer_, z, monitor, ConfigStore::Instance().current().useWorkArea);
     placeApplying_ = false;
 
-    placeValue_ = PercentRect{values[0], values[1], values[2], values[3]};
+    placeValue_ = PercentRect{values[0], values[1], w, h};
     placeValid_ = true;
     placeTyped_ = true;
     ::GetWindowRect(placer_, &placeTypedRect_);
@@ -2927,8 +2946,8 @@ void SettingsWindow::StepPlacerField(int field, int delta) {
     wchar_t* end = nullptr;
     double v = std::wcstod(text, &end);
     if (end == text) {
-        const double values[4] = {placeValue_.left, placeValue_.top, placeValue_.width,
-                                  placeValue_.height};
+        double values[4];
+        EdgesOf(placeValue_, values);
         v = values[field];
     }
     // Whole percents: from 33.33 one step up is 34, down is 33.
@@ -3024,7 +3043,9 @@ void SettingsWindow::PaintPlacer() {
 
     auto centred = [&](const std::wstring& text, IDWriteTextFormat* format, float top, float h,
                        const D2D1_COLOR_F& color) {
-        const float w = std::min(TextWidth(text, format), size.width - 24.0f);
+        // Between the left and the right field.
+        const float room = std::max(40.0f, size.width - 2.0f * (12.0f + kPlaceEditW + 8.0f));
+        const float w = std::min(TextWidth(text, format), room);
         const float cx = size.width / 2.0f;
         Text(text, format, D2D1::RectF(cx - w / 2.0f, top, cx + w / 2.0f + 1.0f, top + h), color);
     };
@@ -3050,22 +3071,16 @@ void SettingsWindow::PaintPlacer() {
                                                : std::wstring(L"New zone");
     std::wstring readout = L"Not on a screen";
     if (placeValid_) {
-        readout = L"Left " + json::NumberLiteral(placeValue_.left) + L" %, top " +
-                  json::NumberLiteral(placeValue_.top) + L" %, " +
-                  json::NumberLiteral(placeValue_.width) + L" × " +
+        // The edges are in the fields; the size is what they add up to.
+        readout = L"Size " + json::NumberLiteral(placeValue_.width) + L" × " +
                   json::NumberLiteral(placeValue_.height) + L" %";
     }
-    for (int i = 0; i < 4; ++i) {
-        const float w = TextWidth(kPlaceLabels[i], fmtBody_.get());
-        const D2D1_RECT_F& r = placeLabel_[i];
-        Text(kPlaceLabels[i], fmtBody_.get(), D2D1::RectF(r.right - w, r.top, r.right + 1.0f, r.bottom),
-             theme_.textSecondary);
-    }
-
-    const float avail = placeFieldsTop_ - 12.0f;
+    // The text block sits between the four fields.
+    const float textTop = placeField_[1].bottom + 4.0f;
+    const float avail = std::min(placeField_[3].top, placeOk_.top) - 4.0f - textTop;
     const bool roomy = avail >= 150.0f;
     const float block = roomy ? 44.0f + 24.0f + 24.0f + 20.0f + 28.0f : 44.0f + 24.0f;
-    float y = std::max(8.0f, (avail - block) / 2.0f);
+    float y = textTop + std::max(0.0f, (avail - block) / 2.0f);
     centred(title, fmtTitle_.get(), y, 44.0f, theme_.text);
     y += 44.0f;
     if (roomy) {
