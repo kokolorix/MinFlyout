@@ -225,6 +225,9 @@ std::wstring ToJson(const std::vector<LayoutText>& layouts) {
             }
             out += L"],\n";
         }
+        if (!layout.overlap.empty() && layout.overlap != L"smallest") {
+            out += L"    \"overlap\": " + Quote(layout.overlap) + L",\n";
+        }
         out += L"    \"zones\": [\n";
         for (const PercentRect& z : layout.zones) {
             out += L"      { \"left\": " + NumberLiteral(z.left) + L", \"top\": " +

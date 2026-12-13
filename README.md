@@ -107,8 +107,17 @@ a different scale factor may resize itself afterwards. The touch trigger field s
 | `useWorkArea` | `true` leaves the taskbar out of the reference area |
 
 Zones are meant to tile the screen without overlapping, the way the Windows snap layouts do —
-but nothing enforces that. If zones do overlap, the smallest one under the cursor wins, so a
-small tile drawn on top of a large one stays reachable.
+but nothing enforces that. Where zones do overlap (halves and thirds in one layout, say), the
+layout's `overlap` key decides which one a point means. Later zones in the list are drawn in
+front of earlier ones.
+
+| `overlap` | Flyout | Touch overlay |
+|---|---|---|
+| `"smallest"` (default) | the smallest zone under the cursor wins, so a small tile drawn on top of a large one stays reachable | the same |
+| `"front"` | the front zone wins, the way it is drawn | the same |
+| `"stack"` | the front zone is highlighted with a badge *k/n*; the **mouse wheel** pages through the zones under the cursor | a **stack picker** opens above the finger: one miniature per covered zone, front first, numbered. Move the finger onto an entry to pick it and let go anywhere in the picker — or on the way there — to drop the window into that zone |
+
+The settings window offers the same three choices per layout under *When zones overlap*.
 
 ### Making the flyout bigger
 

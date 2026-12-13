@@ -103,6 +103,12 @@ constexpr const char* kTemplate =
     "  //             A screen without a single matching layout is left out of\n"
     "  //             the flyout.\n"
     "  //\n"
+    "  //   overlap   Where zones of a layout overlap, which one a pointer over\n"
+    "  //             both means: \"smallest\" (default), \"front\" - the one\n"
+    "  //             listed later, which is drawn on top - or \"stack\": the\n"
+    "  //             wheel pages through all of them in the flyout, and by\n"
+    "  //             touch a picker offers the covered ones.\n"
+    "  //\n"
     "  // Zones are meant to tile the screen without overlapping, the way the\n"
     "  // Windows snap layouts do. Add or remove layouts as you like.\n"
     "  \"layouts\": [\n"
@@ -424,6 +430,25 @@ bool ReadZone(const json::Value& value, Zone& zone, bool withinArea = false) {
 }
 
 /**
+ * \brief Reads the \c "overlap" key of a layout.
+ *
+ * Unknown values keep the default rather than refusing the file; the schema
+ * flags them in the editor.
+ *
+ * \param[in]  text  The value.
+ * \param[out] out   Set for a known value.
+ */
+void ParseOverlap(const std::wstring& text, Overlap& out) {
+    if (::lstrcmpiW(text.c_str(), L"front") == 0) {
+        out = Overlap::Front;
+    } else if (::lstrcmpiW(text.c_str(), L"stack") == 0) {
+        out = Overlap::Stack;
+    } else {
+        out = Overlap::Smallest;
+    }
+}
+
+/**
  * \brief Reads an array of layout objects.
  *
  * Shared by \c "layouts" and \c "touch.layouts": the two sections have the same
@@ -443,6 +468,7 @@ void ReadLayouts(const json::Value& array, std::vector<Layout>& out) {
         Layout layout;
         layout.name = entry.text(L"name");
         ReadMonitorSelectors(entry, layout);
+        ParseOverlap(entry.text(L"overlap", L"smallest"), layout.overlap);
 
         const json::Value* zones = entry.find(L"zones");
         if (!zones || !zones->is(json::Value::Type::Array)) continue;

@@ -606,7 +606,7 @@ struct Target {
         // Layouts page; index = set * kSetStride + layout (or choice / tool).
         LayoutOpen, LayoutUp, LayoutDown, LayoutDelete, LayoutAdd,
         Back, NameBox, AllMonitors, MonitorToggle, Canvas, Tool, DeleteLayout,
-        TreeRow, ZoneForward, ZoneBackward, ZoneEdit,
+        TreeRow, ZoneForward, ZoneBackward, ZoneEdit, OverlapChoice,
     } type = None;
     int index = -1;
 
@@ -719,6 +719,8 @@ private:
     void PaintPlacer();
     void CanvasDown(D2D1_POINT_2F page);
     void ChoosePreset();
+    void ChooseOverlap(const D2D1_RECT_F& control);
+    D2D1_RECT_F overlapRect_{};    ///< The overlap drop-down, page coordinates.
     void PushUndo();
     void Undo();
     size_t PlacerMonitor(const layoutedit::LayoutText& layout) const;
@@ -1046,6 +1048,8 @@ void SettingsWindow::LoadValues() {
             layoutedit::LayoutText t;
             t.name = l.name;
             t.monitors = l.monitors;
+            t.overlap = l.overlap == Overlap::Front ? L"front"
+                        : l.overlap == Overlap::Stack ? L"stack" : L"";
             for (const Zone& z : l.zones) t.zones.push_back({z.left, z.top, z.width, z.height});
             out.push_back(std::move(t));
         }
@@ -1844,6 +1848,55 @@ size_t SettingsWindow::PlacerMonitor(const layoutedit::LayoutText& layout) const
     return pick;
 }
 
+namespace {
+
+/// The overlap modes as the editor offers them: file value and label.
+const std::pair<const wchar_t*, const wchar_t*> kOverlapModes[] = {
+    {L"", L"Smallest zone wins (default)"},
+    {L"front", L"Front zone wins"},
+    {L"stack", L"Choose from the stack"},
+};
+
+/// \return The label of a layout's overlap mode.
+const wchar_t* OverlapLabel(const std::wstring& value) {
+    for (const auto& m : kOverlapModes) {
+        if (value == m.first) return m.second;
+    }
+    return kOverlapModes[0].second;
+}
+
+}  // namespace
+
+void SettingsWindow::ChooseOverlap(const D2D1_RECT_F& control) {
+    layoutedit::LayoutText* l = Editing();
+    if (!l) return;
+    HMENU menu = ::CreatePopupMenu();
+    if (!menu) return;
+    UINT id = 1;
+    for (const auto& m : kOverlapModes) {
+        const bool checked = l->overlap == m.first || (l->overlap == L"smallest" && id == 1);
+        ::AppendMenuW(menu, MF_STRING | (checked ? MF_CHECKED : 0), id++, m.second);
+    }
+    const float scale = dpi_ / 96.0f;
+    POINT pt{static_cast<LONG>(control.left * scale),
+             static_cast<LONG>((control.bottom - scroll_ + 2.0f) * scale)};
+    ::ClientToScreen(hwnd_, &pt);
+    const UINT cmd = static_cast<UINT>(::TrackPopupMenuEx(
+        menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_NONOTIFY, pt.x, pt.y, hwnd_, nullptr));
+    ::DestroyMenu(menu);
+    pressed_ = Target{};
+    if (cmd == 0 || cmd > ARRAYSIZE(kOverlapModes)) {
+        Invalidate();
+        return;
+    }
+    const std::wstring value = kOverlapModes[cmd - 1].first;
+    if (value != l->overlap) {
+        l->overlap = value;
+        WriteLayouts(editSet_);
+    }
+    Invalidate();
+}
+
 void SettingsWindow::ChoosePreset() {
     layoutedit::LayoutText* l = Editing();
     if (!l) return;
@@ -1910,7 +1963,7 @@ void SettingsWindow::ActivateLayouts(const Target& t) {
         WriteLayouts(set);
         break;
     case Target::LayoutAdd: {
-        layoutedit::LayoutText fresh{L"New layout", {}, layoutedit::Preset(0)};
+        layoutedit::LayoutText fresh{L"New layout", {}, L"", layoutedit::Preset(0)};
         sets_[set].push_back(fresh);
         WriteLayouts(set);
         OpenEditor(set, static_cast<int>(sets_[set].size()) - 1);
@@ -2012,6 +2065,9 @@ void SettingsWindow::ActivateLayouts(const Target& t) {
             focus_ = Target{t.type, other};
             WriteLayouts(editSet_);
         }
+        break;
+    case Target::OverlapChoice:
+        ChooseOverlap(overlapRect_);
         break;
     case Target::ZoneEdit:
         if (const layoutedit::LayoutText* l = Editing()) {
@@ -2451,6 +2507,22 @@ void SettingsWindow::PaintLayoutEditor(float left, float right, float& y) {
         y += kCardHeightShort + kCardGap;
     }
 
+    // Overlap.
+    {
+        const Target t{Target::OverlapChoice, 0};
+        float widest = 0.0f;
+        for (const auto& m : kOverlapModes) widest = std::max(widest, TextWidth(m.second, fmtBody_.get()));
+        overlapRect_ = controlRect(y, kCardHeight, widest + 56.0f);
+        AddRegion(t, overlapRect_);
+        const D2D1_RECT_F bs = Shift(overlapRect_);
+        PaintCardFrame(Shift(D2D1::RectF(left, y, right, y + kCardHeight)), L"When zones overlap",
+                       L"Which zone a pointer over several of them means, in the flyout and by touch",
+                       bs.left - 16.0f, true);
+        PaintDropButton(bs, OverlapLabel(l.overlap), true, hover_ == t, pressed_ == t, false, true);
+        if (focusVisible_ && focus_ == t) PaintFocus(bs, kRadius);
+        y += kCardHeight + kCardGap;
+    }
+
     // Monitors.
     header(L"Monitors");
     switchCard(Target{Target::AllMonitors, 0}, L"All monitors",
@@ -2885,6 +2957,7 @@ void SettingsWindow::Activate(const Target& t) {
     case Target::NameBox: case Target::AllMonitors: case Target::MonitorToggle:
     case Target::Tool: case Target::DeleteLayout:
     case Target::TreeRow: case Target::ZoneForward: case Target::ZoneBackward: case Target::ZoneEdit:
+    case Target::OverlapChoice:
         ActivateLayouts(t);
         break;
     case Target::Control: {

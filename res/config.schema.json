@@ -89,10 +89,15 @@
             }
           ]
         },
+        "overlap": {
+          "enum": ["smallest", "front", "stack"],
+          "default": "smallest",
+          "description": "Where zones overlap, which one a pointer over both means: the smallest, the front one (listed later, drawn on top), or a stack to choose from - the wheel pages through it in the flyout, a picker offers it by touch."
+        },
         "zones": {
           "type": "array",
           "minItems": 1,
-          "description": "The tiles of this layout. Meant to tile the screen without overlapping.",
+          "description": "The tiles of this layout. Zones listed later are drawn in front of earlier ones.",
           "items": {
             "$ref": "#/definitions/zone"
           }

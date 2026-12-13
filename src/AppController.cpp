@@ -700,6 +700,13 @@ bool AppController::FollowEdge(POINT from, LRESULT hitTest, const RECT& edgeShif
 }
 
 void AppController::HandleWheel(int direction) {
+    // Over a stack of overlapping zones in the open flyout, the wheel pages
+    // through the stack; that comes before anything the border would do.
+    if (state_ == State::Open &&
+        flyout_.CycleStack(HookThread::LastWheelPoint(), direction)) {
+        return;
+    }
+
     const Config& config = ConfigStore::Instance().current();
     const ResizeConfig& resize = config.resize;
     if (paused_ || !resize.enabled || !resize.wheel) return;

@@ -33,11 +33,27 @@ struct Zone {
 };
 
 /**
+ * \brief Which zone a pointer over overlapping zones means.
+ *
+ * Zones are drawn in the order of the file, so later ones lie in front.
+ * Where two of them overlap - halves and thirds in one layout, say - a point
+ * belongs to more than one, and this decides between them. Read from the
+ * layout's \c "overlap" key: \c "smallest", \c "front" or \c "stack".
+ */
+enum class Overlap {
+    Smallest,  ///< The smallest zone under the pointer wins (default).
+    Front,     ///< The zone drawn last - the front one - wins.
+    Stack,     ///< The covered zones can be chosen too: the wheel pages
+               ///< through them in the flyout, a picker offers them by touch.
+};
+
+/**
  * \brief A named set of zones - one miniature in the flyout.
  *
  * A layout is drawn as a miniature of the monitor: every zone becomes a tile
  * at its relative position. Zones are meant to tile the screen without
- * overlapping, the way the Windows snap layouts do.
+ * overlapping, the way the Windows snap layouts do; where they do overlap,
+ * \ref overlap decides.
  *
  * A layout can be restricted to certain monitors through \ref monitors - thirds
  * make sense on an ultrawide screen and not on a laptop panel. Which selectors
@@ -55,6 +71,9 @@ struct Layout {
      * \c "monitors" key produces.
      */
     std::vector<std::wstring> monitors;
+
+    /// What a point over overlapping zones picks; see \ref Overlap.
+    Overlap overlap = Overlap::Smallest;
 
     /// \return \c true if the layout applies to every monitor.
     bool everywhere() const { return monitors.empty(); }

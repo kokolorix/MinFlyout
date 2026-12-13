@@ -173,8 +173,8 @@ void Snaps() {
 }
 
 void WritesLayouts() {
-    le::LayoutText a{L"Halves", {}, le::Preset(0)};
-    le::LayoutText b{L"Wide", {L"primary", L"2"}, le::Preset(4)};
+    le::LayoutText a{L"Halves", {}, L"", le::Preset(0)};
+    le::LayoutText b{L"Wide", {L"primary", L"2"}, L"stack", le::Preset(4)};
     const std::wstring text = le::ToJson({a, b});
     CHECK(text ==
           L"[\n"
@@ -188,6 +188,7 @@ void WritesLayouts() {
           L"  {\n"
           L"    \"name\": \"Wide\",\n"
           L"    \"monitors\": [\"primary\", 2],\n"
+          L"    \"overlap\": \"stack\",\n"
           L"    \"zones\": [\n"
           L"      { \"left\": 0, \"top\": 0, \"width\": 100, \"height\": 100 },\n"
           L"    ],\n"

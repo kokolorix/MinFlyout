@@ -28,6 +28,7 @@ inline bool Horizontal(Edge e) { return e == Edge::Left || e == Edge::Right; }
 struct LayoutText {
     std::wstring name;                  ///< Caption below the miniature.
     std::vector<std::wstring> monitors; ///< Selectors; empty means every monitor.
+    std::wstring overlap;               ///< "front" or "stack"; empty or "smallest" is the default.
     std::vector<PercentRect> zones;     ///< The zones, in drawing order.
 };
 

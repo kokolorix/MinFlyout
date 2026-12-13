@@ -118,6 +118,9 @@ void FlyoutWindow::Measure(UINT dpi, SIZE& size) {
     hotspots_.clear();
     monitorRects_.clear();
     miniRects_.clear();
+    miniOverlap_.clear();
+    stackSet_.clear();
+    stackOffset_ = 0;
     miniFirst_.clear();
     zoneFirst_.clear();
     toolRects_.clear();
@@ -215,6 +218,7 @@ void FlyoutWindow::Measure(UINT dpi, SIZE& size) {
         int x = pad;
         for (const Layout& layout : row.layouts) {
             miniRects_.push_back(RECT{x, y, x + miniW, y + miniH});
+            miniOverlap_.push_back(layout.overlap);
             zoneFirst_.push_back(hotspots_.size());
 
             for (const Zone& zone : layout.zones) {
@@ -222,6 +226,7 @@ void FlyoutWindow::Measure(UINT dpi, SIZE& size) {
                 spot.rect = ZoneRect(miniRects_.back(), zone, zoneGap);
                 spot.monitor = mon.handle;
                 spot.zone = zone;
+                spot.mini = miniRects_.size() - 1;
                 hotspots_.push_back(spot);
             }
             x += miniW + miniGap;
@@ -385,20 +390,67 @@ int FlyoutWindow::HitTestItem(POINT pt) const {
 }
 
 int FlyoutWindow::HitTestZone(POINT pt) const {
+    // Every zone under the point; miniatures do not overlap, so they all
+    // belong to one layout, and its overlap mode decides.
+    std::vector<int> hits;
+    for (size_t i = 0; i < hotspots_.size(); ++i) {
+        if (PtInRectPt(hotspots_[i].rect, pt)) hits.push_back(static_cast<int>(i));
+    }
+    if (hits.empty()) {
+        stackSet_.clear();
+        return -1;
+    }
+    const size_t mini = hotspots_[static_cast<size_t>(hits.front())].mini;
+    const Overlap mode = mini < miniOverlap_.size() ? miniOverlap_[mini] : Overlap::Smallest;
+
+    if (mode == Overlap::Front || mode == Overlap::Stack) {
+        // Later zones are drawn later, so the last hit is the front one.
+        std::vector<int> stack(hits.rbegin(), hits.rend());
+        if (stack != stackSet_) {
+            stackSet_ = std::move(stack);
+            stackOffset_ = 0;  // a new spot starts at the front again
+        }
+        if (mode == Overlap::Front) return stackSet_.front();
+        return stackSet_[stackOffset_ % stackSet_.size()];
+    }
+
     // Smallest match wins, so a small zone drawn on top of a larger one stays
     // reachable even if a configuration lets them overlap.
+    stackSet_.clear();
     int best = -1;
     LONG bestArea = 0;
-    for (size_t i = 0; i < hotspots_.size(); ++i) {
-        const RECT& r = hotspots_[i].rect;
-        if (!PtInRectPt(r, pt)) continue;
+    for (int i : hits) {
+        const RECT& r = hotspots_[static_cast<size_t>(i)].rect;
         const LONG area = (r.right - r.left) * (r.bottom - r.top);
         if (best < 0 || area < bestArea) {
-            best = static_cast<int>(i);
+            best = i;
             bestArea = area;
         }
     }
     return best;
+}
+
+bool FlyoutWindow::CycleStack(POINT screenPt, int direction) {
+    if (!IsVisible()) return false;
+    POINT pt = screenPt;
+    ::ScreenToClient(hwnd_, &pt);
+    const int hit = HitTestZone(pt);
+    if (hit < 0 || stackSet_.size() < 2) return false;
+    const size_t mini = hotspots_[static_cast<size_t>(hit)].mini;
+    if (mini >= miniOverlap_.size() || miniOverlap_[mini] != Overlap::Stack) return false;
+
+    // Away from the user goes deeper into the stack, towards comes back.
+    const size_t n = stackSet_.size();
+    stackOffset_ = (stackOffset_ + (direction > 0 ? 1 : n - 1)) % n;
+    const int next = stackSet_[stackOffset_];
+    // Repaint the whole miniature: the old zone has to come back from under
+    // the highlight, and the badge moves.
+    if (mini < miniRects_.size()) {
+        RECT r = InflateCopy(miniRects_[mini], 2, 2);
+        ::InvalidateRect(hwnd_, &r, FALSE);
+    }
+    SetHotZone(next);
+    return true;
 }
 
 void FlyoutWindow::SetHotItem(int index) {
@@ -508,6 +560,19 @@ void FlyoutWindow::PaintMonitorRow(HDC dc, size_t rowIndex) {
 			  {
 				  FillRounded(dc, tile, pal.accent, Scale(2, dpi_));
 				  FrameRounded(dc, tile, pal.border, Scale(2, dpi_), Scale(2, dpi_));
+
+				  // In a stack: which of how many, and that the wheel pages on.
+				  if (layout.overlap == Overlap::Stack && stackSet_.size() > 1) {
+					  wchar_t badge[32] = {};
+					  ::swprintf(badge, ARRAYSIZE(badge), L"%zu/%zu \x21C5",
+					             stackOffset_ % stackSet_.size() + 1, stackSet_.size());
+					  RECT text = tile;
+					  ::InflateRect(&text, -Scale(3, dpi_), -Scale(1, dpi_));
+					  ::SelectObject(dc, fontSmall_);
+					  ::SetTextColor(dc, pal.background);
+					  ::DrawTextW(dc, badge, -1, &text,
+					              DT_SINGLELINE | DT_TOP | DT_RIGHT | DT_NOPREFIX);
+				  }
 			  }
 			  ++spot;
         }
