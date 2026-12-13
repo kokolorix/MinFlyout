@@ -183,6 +183,27 @@ bool SetBackdrop(HWND window) {
 
 /// Draws the title bar of \p window light or dark.
 /**
+ * \brief Whether the message being handled came from a finger or a pen.
+ *
+ * Windows stamps mouse messages it promotes from touch and pen input with a
+ * signature in the extra info; a real mouse leaves it out.
+ */
+bool MessageFromTouch() {
+    return (static_cast<ULONG_PTR>(::GetMessageExtraInfo()) & 0xFFFFFF00) == kPenTouchSignature;
+}
+
+/**
+ * \brief Touch look for a window opening without a pointer of its own yet.
+ *
+ * A touch screen alone says nothing - a Surface has one with the keyboard
+ * on, too. Only a touch screen with the keyboard detached (slate mode)
+ * means the finger is the likely next pointer.
+ */
+bool SlateWithTouch() {
+    return ::GetSystemMetrics(SM_MAXIMUMTOUCHES) > 0 && ::GetSystemMetrics(SM_CONVERTIBLESLATEMODE) == 0;
+}
+
+/**
  * \brief Gives a common control the dark or light Explorer look.
  *
  * \c SetWindowTheme is looked up at run time so the build needs no
@@ -743,6 +764,7 @@ private:
     void LayoutPlacer();
     void FillPlacerFields();
     void RedrawPlacerFields();
+    void SetPlacerTouch(bool touch);
     void ThemePlacerFields();
     bool ApplyPlacerFields();
     void RevertPlacerFields();
@@ -854,6 +876,8 @@ private:
     D2D1_RECT_F placeBox_[4]{};    ///< The drawn box the edit sits in.
     D2D1_RECT_F placeMore_[4]{};   ///< Button that raises the value, right of the box.
     int placeLineH_ = 0;           ///< Line height of placeFont_, pixels.
+    bool placeTouch_ = false;      ///< Fields finger sized: the last pointer was a finger.
+    bool lastPointerTouch_ = false;  ///< The last press in the settings window was a finger.
     HFONT placeFont_ = nullptr;    ///< Font of the edits.
     HBRUSH placeEditBrush_ = nullptr;  ///< Background of the edits.
     bool placeEditBrushDark_ = false;  ///< Theme \ref placeEditBrush_ was made for.
@@ -2673,6 +2697,7 @@ void SettingsWindow::OpenPlacer(size_t monitor, int zone) {
     placeHover_ = placePressed_ = Target{};
     placeTyped_ = false;
     for (bool& d : placeDirty_) d = false;
+    placeTouch_ = lastPointerTouch_ || SlateWithTouch();
 
     // Created on the target screen right away, so it already has that
     // screen's DPI when ApplyZone sizes it there.
@@ -2775,15 +2800,9 @@ struct FieldMetrics {
     float width() const { return 2.0f * button + 2.0f * gap + box; }
 };
 
-/// \return \c true on a machine with a touch screen.
-bool HasTouch() {
-    static const bool touch = ::GetSystemMetrics(SM_MAXIMUMTOUCHES) > 0;
-    return touch;
-}
-
-/// Field size for the machine: finger sized where there is a touch screen.
-FieldMetrics PlaceFieldMetrics() {
-    return HasTouch() ? FieldMetrics{44.0f, 76.0f, 4.0f} : FieldMetrics{30.0f, 64.0f, 4.0f};
+/// Field size: finger sized in touch mode.
+FieldMetrics PlaceFieldMetrics(bool touch) {
+    return touch ? FieldMetrics{44.0f, 76.0f, 4.0f} : FieldMetrics{30.0f, 64.0f, 4.0f};
 }
 
 /// Background of a number box; the edit inside paints the same colour.
@@ -2831,7 +2850,7 @@ void SettingsWindow::ThemePlacerFields() {
     if (placeFont_) ::DeleteObject(placeFont_);
     // Larger with touch, where the field is taller and a single-line edit
     // cannot centre its text vertically.
-    const int fontPx = HasTouch() ? 20 : 14;
+    const int fontPx = placeTouch_ ? 20 : 14;
     placeFont_ = ::CreateFontW(-MulDiv(fontPx, static_cast<int>(placerDpi_), 96), 0, 0, 0, FW_NORMAL,
                                FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                                CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH,
@@ -2875,7 +2894,7 @@ void SettingsWindow::LayoutPlacer() {
     // Each field at the edge it stands for: left and right in the middle of
     // their side, top at the top, bottom at the bottom - beside the buttons
     // if there is room, above them otherwise.
-    const FieldMetrics fm = PlaceFieldMetrics();
+    const FieldMetrics fm = PlaceFieldMetrics(placeTouch_);
     const float ew = fm.width();
     const float eh = fm.button;
     const float cx = width / 2.0f;
@@ -2906,6 +2925,16 @@ void SettingsWindow::LayoutPlacer() {
         ::MoveWindow(placeEdit_[i], left, top + (boxH - lineH) / 2, right - left, lineH, TRUE);
     }
     RedrawPlacerFields();
+}
+
+void SettingsWindow::SetPlacerTouch(bool touch) {
+    // Follows the pointer, as the Windows 11 controls do: a finger press
+    // makes the fields finger sized, the mouse makes them compact again.
+    if (touch == placeTouch_ || !placer_) return;
+    placeTouch_ = touch;
+    ThemePlacerFields();  // font size
+    LayoutPlacer();
+    ::InvalidateRect(placer_, nullptr, FALSE);
 }
 
 void SettingsWindow::RedrawPlacerFields() {
@@ -3015,6 +3044,9 @@ LRESULT CALLBACK SettingsWindow::PlacerEditProc(HWND hwnd, UINT msg, WPARAM wPar
     SettingsWindow& self = Instance();
     const int field = static_cast<int>(data);
     switch (msg) {
+    case WM_LBUTTONDOWN:
+        self.SetPlacerTouch(MessageFromTouch());
+        break;
     case WM_KEYDOWN:
         if (wParam == VK_RETURN) {
             // Enter takes typed values; with nothing typed it is the OK of
@@ -3098,7 +3130,7 @@ void SettingsWindow::PaintPlacer() {
     auto centred = [&](const std::wstring& text, IDWriteTextFormat* format, float top, float h,
                        const D2D1_COLOR_F& color) {
         // Between the left and the right field.
-        const float room = std::max(40.0f, size.width - 2.0f * (12.0f + PlaceFieldMetrics().width() + 8.0f));
+        const float room = std::max(40.0f, size.width - 2.0f * (12.0f + PlaceFieldMetrics(placeTouch_).width() + 8.0f));
         const float w = std::min(TextWidth(text, format), room);
         const float cx = size.width / 2.0f;
         Text(text, format, D2D1::RectF(cx - w / 2.0f, top, cx + w / 2.0f + 1.0f, top + h), color);
@@ -3126,7 +3158,7 @@ void SettingsWindow::PaintPlacer() {
         const COLORREF boxRef = PlaceBoxColor(theme_.dark);
         const D2D1_COLOR_F boxColor = D2D1::ColorF(GetRValue(boxRef) / 255.0f, GetGValue(boxRef) / 255.0f,
                                                    GetBValue(boxRef) / 255.0f, 1.0f);
-        IDWriteTextFormat* arrows = HasTouch() ? fmtIconLarge_.get() : fmtIcon_.get();
+        IDWriteTextFormat* arrows = placeTouch_ ? fmtIconLarge_.get() : fmtIcon_.get();
         for (int i = 0; i < 4; ++i) {
             const D2D1_RECT_F& b = placeBox_[i];
             FillRound(b, kRadius, boxColor);
@@ -3284,6 +3316,19 @@ LRESULT SettingsWindow::HandlePlacer(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
     case WM_MOUSEMOVE: {
         TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
         ::TrackMouseEvent(&tme);
+        {
+            // A mouse that really moves means the mouse is in use again.
+            // Moves Windows sends when the window slides under a resting
+            // pointer do not count.
+            static POINT lastPos{-32768, -32768};
+            const DWORD pos = ::GetMessagePos();
+            const POINT now{GET_X_LPARAM(pos), GET_Y_LPARAM(pos)};
+            if (!MessageFromTouch() && (now.x != lastPos.x || now.y != lastPos.y) &&
+                lastPos.x != -32768) {
+                SetPlacerTouch(false);
+            }
+            lastPos = now;
+        }
         const Target t = hit(lParam);
         if (t != placeHover_) {
             placeHover_ = t;
@@ -3297,6 +3342,12 @@ LRESULT SettingsWindow::HandlePlacer(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         return 0;
     case WM_LBUTTONDOWN:
         ::SetFocus(hwnd);  // out of a field, which applies what was typed
+        if (placeTouch_ != MessageFromTouch()) {
+            // The look changes under the pointer; this press only switches
+            // it, or it might land on a button that just moved there.
+            SetPlacerTouch(MessageFromTouch());
+            return 0;
+        }
         placePressed_ = hit(lParam);
         placeHover_ = placePressed_;  // a finger brings no hover first
         if (placePressed_.type != Target::None) ::SetCapture(hwnd);
@@ -3691,6 +3742,10 @@ LRESULT SettingsWindow::Handle(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
         if (lParam && ::lstrcmpiW(reinterpret_cast<const wchar_t*>(lParam), L"ImmersiveColorSet") == 0) {
             ApplyTheme();
         }
+        // Keyboard attached or detached on a convertible.
+        if (lParam && ::lstrcmpiW(reinterpret_cast<const wchar_t*>(lParam), L"ConvertibleSlateMode") == 0) {
+            SetPlacerTouch(SlateWithTouch());
+        }
         return 0;
 
     case WM_THEMECHANGED:
@@ -3719,6 +3774,7 @@ LRESULT SettingsWindow::Handle(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
         return 0;
 
     case WM_LBUTTONDOWN: {
+        lastPointerTouch_ = MessageFromTouch();  // the placement window opens in that look
         const Target t = HitTest(ToDip(lParam));
         if (nameEditing_ && t.type != Target::NameBox) CommitName();
         if (deleteArmed_.type != Target::None && t != deleteArmed_) {
