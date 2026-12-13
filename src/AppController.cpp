@@ -1185,7 +1185,9 @@ HWND AppController::UserWindow() const {
     HWND root = front ? ::GetAncestor(front, GA_ROOT) : nullptr;
     DWORD pid = 0;
     if (root) ::GetWindowThreadProcessId(root, &pid);
-    if (IsMeasurable(root) && pid != ::GetCurrentProcessId()) return root;
+    if (IsMeasurable(root) && (pid != ::GetCurrentProcessId() || IsSettingsWindow(root))) {
+        return root;
+    }
 
     // A minimized or closed window is not worth returning to.
     if (lastActive_ && IsMeasurable(lastActive_)) return lastActive_;

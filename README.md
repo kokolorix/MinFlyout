@@ -613,11 +613,23 @@ The *Layouts* page lists the flyout layouts and the touch layouts, each with a m
 the screens it is meant for and buttons to move it up or down or delete it (a second click
 confirms; there is no undo). A click opens the layout: its name, the screens it is offered on
 (all of them, or any mix of primary, the other screens, a particular connected screen by
-device name, or every screen of a resolution), and its zones on a canvas in the proportions of
-that screen. Dragging the line between two zones moves it for every zone along it, snapping to
-quarters, thirds and halves; the buttons above split the chosen zone, remove it (a neighbour
-takes its place) or start over from a preset. Each change is written when the mouse button
-goes up.
+device name, or every screen of a resolution), and its zones in a preview of all screens in
+their real arrangement, as the flyout shows them.
+
+**Clicking a zone opens a placement window** exactly where that zone lies on the real screen:
+move and resize it to where the zone belongs — onto another screen, too — and press *OK* (or
+Enter) to take it, *Cancel* (or Esc, or the close box) to leave the zone as it was. The window
+shows the percentages it will write as you go; every edge snaps to the nearest whole percent,
+or to a quarter, third or half within one percent. Since it is an ordinary window, MinFlyout's
+own flyout works on it: hover its minimize button and an existing zone is one click away.
+*Add zone* opens the same window for a new zone.
+
+Dragging the line between two zones in the preview moves it for every zone along it, with the
+same snapping; the buttons above split the chosen zone, remove it (a neighbour takes its place)
+or start over from a preset. Each change is written when it is made.
+
+The settings window and the placement window are the only windows of MinFlyout's own that its
+detection, step resizing and drag-to-zone treat like any other application window.
 
 The layout arrays are written as a whole, in the style of the template. Comments *inside*
 `"layouts"` or `"touch.layouts"` are therefore lost the first time a layout is changed in the

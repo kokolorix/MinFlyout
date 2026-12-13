@@ -45,4 +45,18 @@ void ShowSettingsWindow(HINSTANCE instance, HWND controller);
  */
 void SettingsWindowConfigReloaded();
 
+/**
+ * \brief Tells whether a window is one of the settings windows.
+ *
+ * Everything else MinFlyout owns - the flyout, the overlay, the hidden
+ * controller - is left out of detection and step resizing. The settings
+ * window and the zone placement window are ordinary application windows and
+ * get the flyout like any other; the placement window even benefits from it,
+ * since the existing zones are one hover away.
+ *
+ * \param window A top-level window.
+ * \return \c true for the settings window and the zone placement window.
+ */
+bool IsSettingsWindow(HWND window);
+
 }  // namespace mfly
