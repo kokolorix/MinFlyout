@@ -19,6 +19,7 @@
 #include "SettingsBackup.h"
 #include "SettingsWindow.h"
 #include "TrayStash.h"
+#include "Updater.h"
 #include "WindowSizer.h"
 #include "AboutDialog.h"
 #include "resource.h"
@@ -41,6 +42,7 @@ constexpr UINT kMenuOpenFlyout = 112;    ///< Menu command: open the flyout for 
 constexpr UINT kMenuAbout = 113;         ///< Menu command: About dialog.
 constexpr UINT kMenuSettings = 114;      ///< Menu command: settings window.
 constexpr UINT kMenuExit = 104;      ///< Menu command: exit.
+// 115 is kCmdUpdates, see Common.h.
 
 /// ID of the diagnosis hotkey (Ctrl+Alt+F12).
 constexpr int kHotkeyDiagnose = 1;
@@ -250,6 +252,10 @@ bool AppController::Init(HINSTANCE instance) {
 
     RegisterBuiltinProviders();
     AddAppTrayIcon();
+    if (updater::JustUpdated()) {
+        ShowTrayBalloon(L"MinFlyout updated",
+                        std::wstring(L"Now running version ") + VersionString() + L".", false);
+    }
 
     if (!hooks_.Start(hwnd_)) {
         WRITE_ERROR_LOG(L"Mouse hook could not be installed",
@@ -302,6 +308,14 @@ bool AppController::Init(HINSTANCE instance) {
     // Asked now so the first tray menu already knows the answer, and asked off
     // the UI thread so a share that has gone away costs nothing at startup.
     RefreshBackupStatus();
+
+    // Asks GitHub for a newer release, see Updater.h. Found in the background,
+    // it is announced with a balloon; a click on it opens the update dialog.
+    updater::Host host;
+    host.owner = hwnd_;
+    host.found = [this] { ShowUpdateBalloon(); };
+    host.exit = [this] { ::PostMessageW(hwnd_, WM_COMMAND, kMenuExit, 0); };
+    updater::Start(std::move(host), config.checkForUpdates);
 
     WRITE_INFO_LOG(log::dformat(L"MinFlyout {} started, {}, build {}", VersionString(),
                                 CommitDescription(), BuildStamp()),
@@ -373,6 +387,7 @@ void AppController::UnregisterResizeHotkeys() {
 
 void AppController::Shutdown() {
     WRITE_INFO_LOG(L"Shutting down");
+    updater::Stop();
     if (hotkeyOk_) {
         ::UnregisterHotKey(hwnd_, kHotkeyDiagnose);
         hotkeyOk_ = false;
@@ -1508,6 +1523,7 @@ void AppController::ReloadConfig(bool quiet) {
     traceDetection_ = config.traceDetection;
     ApplyWatchSetting();
     ApplyHotkeySetting();
+    if (ok) updater::SetAutomatic(config.checkForUpdates);  // a broken file only has defaults
 
     if (ok && quiet) {
         WRITE_INFO_LOG(L"Configuration reloaded after a change in the settings window",
@@ -1556,9 +1572,18 @@ void AppController::ShowTrayBalloon(const wchar_t* title, const std::wstring& te
     nid.uID = kAppTrayId;
     nid.uFlags = NIF_INFO;
     nid.dwInfoFlags = error ? NIIF_ERROR : NIIF_INFO;
+    updateBalloon_ = false;  // a click on this one opens nothing
     ::lstrcpynW(nid.szInfoTitle, title, ARRAYSIZE(nid.szInfoTitle));
     ::lstrcpynW(nid.szInfo, text.c_str(), ARRAYSIZE(nid.szInfo));
     ::Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
+void AppController::ShowUpdateBalloon() {
+    ShowTrayBalloon(L"MinFlyout update",
+                    L"Version " + updater::AvailableVersion() +
+                        L" is available. Click here to install it.",
+                    false);
+    updateBalloon_ = true;
 }
 
 void AppController::ShowTrayMenu() {
@@ -1615,6 +1640,10 @@ void AppController::ShowTrayMenu() {
     ::AppendMenuW(menu, MF_STRING, kMenuOpenLog, L"Open log");
     ::AppendMenuW(menu, MF_STRING, kMenuOpenLogFolder, L"Open log folder");
     ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    const std::wstring update = updater::UpdateAvailable()
+                                    ? L"Update to " + updater::AvailableVersion() + L"..."
+                                    : std::wstring(L"Check for updates...");
+    ::AppendMenuW(menu, MF_STRING, kCmdUpdates, update.c_str());
     ::AppendMenuW(menu, MF_STRING, kMenuAbout, L"About MinFlyout...");
     ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     ::AppendMenuW(menu, MF_STRING, kMenuExit, L"Exit");
@@ -1767,6 +1796,12 @@ LRESULT AppController::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 // Double click is the default action of the icon - the same
                 // command the menu marks as default.
                 ShowSettingsWindow(instance_, hwnd_);
+            } else if (event == NIN_BALLOONUSERCLICK) {
+                const bool open = updateBalloon_;
+                updateBalloon_ = false;
+                if (open) updater::ShowDialog(instance_, hwnd_);
+            } else if (event == NIN_BALLOONTIMEOUT) {
+                updateBalloon_ = false;
             }
         } else {
             TrayStash::Instance().OnTrayMessage(wParam, lParam);
@@ -1829,6 +1864,7 @@ LRESULT AppController::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         case kMenuBackupConfig: BackupConfiguration(); return 0;
         case kMenuCompareConfig: CompareConfiguration(); return 0;
+        case kCmdUpdates:       updater::ShowDialog(instance_, hwnd_); return 0;
         case kMenuAbout:        ShowAbout(); return 0;
         case kMenuExit:         ::PostQuitMessage(0); return 0;
         default: break;

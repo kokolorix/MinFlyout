@@ -50,8 +50,6 @@
       <SubSystem>Windows</SubSystem>
       <!-- wWinMain: the linker picks wWinMainCRTStartup automatically. -->
     </Link>
-    <!-- Release deploys to pCloud when the drive is there, ending a running
-         copy first so it can be replaced. -->
     <!-- res\Version.h and Version.doxyfile from Version.txt and git, as
          ClipWatch does it. The script rewrites a file only when its content
          changes. -->
@@ -59,14 +57,16 @@
       <Command>powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(ProjectDir)tools\GenerateVersion.ps1" -ProjectDir "$(ProjectDir)." -OutputPath "$(ProjectDir)res\Version.h" -DoxygenPath "$(ProjectDir)Version.doxyfile" -VersionFile "$(ProjectDir)Version.txt"</Command>
       <Message>Generating res\Version.h and Version.doxyfile from Version.txt and git</Message>
     </PreBuildEvent>
+    <!-- Release writes MinFlyout.version.json for the updater (src\Updater.h) and
+         deploys to pCloud when the drive is there, see tools\Deploy.ps1. -->
     <PostBuildEvent>
       <Command Condition="'$(Configuration)'=='Release'">
-if exist P:\Sachen\SW\Tools\$(ProjectName)\$(Platform) (
-  tasklist /FI "IMAGENAME eq $(TargetFileName)" /NH | find /I "$(TargetFileName)" &gt;nul &amp;&amp; sudo taskkill /IM "$(TargetFileName)" &gt;nul &amp;&amp; ping -n 3 127.0.0.1 &gt;nul
-  xcopy /Y /D /Q "$(TargetPath)" "P:\Sachen\SW\Tools\$(ProjectName)\$(Platform)"
-)
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(ProjectDir)tools\WriteBuildInfo.ps1" -ExePath "$(TargetPath)" -VersionHeader "$(ProjectDir)res\Version.h" -OutputPath "$(TargetDir)MinFlyout.version.json"
+if errorlevel 1 exit /b 1
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(ProjectDir)tools\Deploy.ps1" -TargetDir "$(TargetDir)." -ExeName "$(TargetFileName)" -PdbName "$(TargetName).pdb" -DeployDir "P:\Sachen\SW\Tools\$(ProjectName)\$(Platform)"
+if errorlevel 1 exit /b 1
       </Command>
-      <Message Condition="'$(Configuration)'=='Release'">Deploying to pCloud</Message>
+      <Message Condition="'$(Configuration)'=='Release'">Writing MinFlyout.version.json and deploying to pCloud</Message>
     </PostBuildEvent>
     <ClCompile>
       <PreprocessorDefinitions Condition="'$(Configuration)|$(Platform)'=='Release|ARM64'">_RELEASE_WITH_DEBUG_LOG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
@@ -89,6 +89,7 @@ if exist P:\Sachen\SW\Tools\$(ProjectName)\$(Platform) (
     <ClCompile Include="src\Diagnostics.cpp" />
     <ClCompile Include="src\DragWatcher.cpp" />
     <ClCompile Include="src\FlyoutWindow.cpp" />
+    <ClCompile Include="src\GitHubRelease.cpp" />
     <ClCompile Include="src\HookThread.cpp" />
     <ClCompile Include="src\Hotkey.cpp" />
     <ClCompile Include="src\ItemRegistry.cpp" />
@@ -103,6 +104,8 @@ if exist P:\Sachen\SW\Tools\$(ProjectName)\$(Platform) (
     <ClCompile Include="src\SettingsBackup.cpp" />
     <ClCompile Include="src\SettingsWindow.cpp" />
     <ClCompile Include="src\TrayStash.cpp" />
+    <ClCompile Include="src\Unzip.cpp" />
+    <ClCompile Include="src\Updater.cpp" />
     <ClCompile Include="src\WindowSizer.cpp" />
     <ClCompile Include="src\ZoneOverlay.cpp" />
   </ItemGroup>
@@ -118,6 +121,7 @@ if exist P:\Sachen\SW\Tools\$(ProjectName)\$(Platform) (
     <ClInclude Include="src\Diagnostics.h" />
     <ClInclude Include="src\DragWatcher.h" />
     <ClInclude Include="src\FlyoutWindow.h" />
+    <ClInclude Include="src\GitHubRelease.h" />
     <ClInclude Include="src\HookThread.h" />
     <ClInclude Include="src\Hotkey.h" />
     <ClInclude Include="src\ItemRegistry.h" />
@@ -132,6 +136,8 @@ if exist P:\Sachen\SW\Tools\$(ProjectName)\$(Platform) (
     <ClInclude Include="src\SettingsBackup.h" />
     <ClInclude Include="src\SettingsWindow.h" />
     <ClInclude Include="src\TrayStash.h" />
+    <ClInclude Include="src\Unzip.h" />
+    <ClInclude Include="src\Updater.h" />
     <ClInclude Include="src\WindowSizer.h" />
     <ClInclude Include="src\ZoneOverlay.h" />
     <ClInclude Include="res\resource.h" />
@@ -150,7 +156,9 @@ if exist P:\Sachen\SW\Tools\$(ProjectName)\$(Platform) (
     <None Include="res\icon.svg" />
     <None Include="res\config.schema.json" />
     <None Include="tools\build_icon.py" />
+    <None Include="tools\Deploy.ps1" />
     <None Include="tools\GenerateVersion.ps1" />
+    <None Include="tools\WriteBuildInfo.ps1" />
     <None Include="Version.txt" />
   </ItemGroup>
   <ItemGroup>

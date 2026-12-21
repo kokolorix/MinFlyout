@@ -130,33 +130,6 @@ void FillShortcutList(HWND list, const std::vector<ShortcutRow>& rows) {
 }
 
 /**
- * \brief Puts the dialog in the middle of the screen the pointer is on.
- *
- * The owner is our invisible message window in the corner of the primary
- * screen, and centring on it would put the dialog wherever that happens to be
- * rather than where the user just clicked the tray icon.
- *
- * \param dialog The dialog.
- */
-void CentreOnPointerScreen(HWND dialog) {
-    POINT pt{};
-    ::GetCursorPos(&pt);
-    MONITORINFO mi{};
-    mi.cbSize = sizeof(mi);
-    if (!::GetMonitorInfoW(::MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mi)) return;
-
-    RECT r{};
-    ::GetWindowRect(dialog, &r);
-    const int w = r.right - r.left;
-    const int h = r.bottom - r.top;
-    const RECT& work = mi.rcWork;
-    ::SetWindowPos(dialog, nullptr,
-                   work.left + std::max(0L, ((work.right - work.left) - w) / 2),
-                   work.top + std::max(0L, ((work.bottom - work.top) - h) / 2), 0, 0,
-                   SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-}
-
-/**
  * \brief Dialog procedure of the About dialog.
  * \param dialog  The dialog.
  * \param message Message.

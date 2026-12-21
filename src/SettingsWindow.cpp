@@ -374,7 +374,7 @@ struct Option {
 };
 
 /// Actions of \ref Kind::Action cards.
-enum class ActionId { None, OpenFile };
+enum class ActionId { None, OpenFile, Updates };
 
 /// One card (or heading) of a page.
 struct Item {
@@ -558,6 +558,17 @@ std::vector<Page> BuildPages() {
         p.items.push_back(Toggle(L"Trace the detection",
                                  L"Log every step of finding the minimize button",
                                  {L"traceDetection"}));
+        p.items.push_back(Header(L"Updates"));
+        p.items.push_back(Toggle(L"Check for updates",
+                                 L"Asks GitHub for a newer release a minute after the start and every six hours",
+                                 {L"checkForUpdates"}));
+        Item updates;
+        updates.kind = Kind::Action;
+        updates.title = L"Look for a newer release";
+        updates.description = L"Installs it on request and restarts MinFlyout";
+        updates.action = ActionId::Updates;
+        updates.button = L"Check now";
+        p.items.push_back(std::move(updates));
         p.items.push_back(Header(L"Configuration file"));
         Item open;
         open.kind = Kind::Action;
@@ -592,6 +603,7 @@ std::wstring CurrentLiteral(const Config& c, const std::vector<std::wstring>& pa
     if (key == L"openHotkey") return json::Quote(c.openHotkey);
     if (key == L"buttonDetection") return json::Quote(c.buttonDetection);
     if (key == L"watchConfig") return b(c.watchConfig);
+    if (key == L"checkForUpdates") return b(c.checkForUpdates);
     if (key == L"logToFile") return b(c.logToFile);
     if (key == L"traceDetection") return b(c.traceDetection);
     if (key == L"resize.enabled") return b(c.resize.enabled);
@@ -3485,6 +3497,9 @@ void SettingsWindow::Activate(const Target& t) {
             break;
         case Kind::Action:
             if (item.action == ActionId::OpenFile) ConfigStore::Instance().OpenInEditor();
+            if (item.action == ActionId::Updates && controller_) {
+                ::PostMessageW(controller_, WM_COMMAND, kCmdUpdates, 0);
+            }
             break;
         default:
             break;

@@ -47,12 +47,15 @@ add_executable(minflyout WIN32
     src/HookThread.cpp
     src/Hotkey.cpp
     src/FlyoutWindow.cpp
+    src/GitHubRelease.cpp
     src/OverlayGeometry.cpp
     src/Painting.cpp
     src/ZoneOverlay.cpp
     src/ItemRegistry.cpp
     src/BuiltinProviders.cpp
     src/TrayStash.cpp
+    src/Unzip.cpp
+    src/Updater.cpp
     src/Config.cpp
     src/ConfigWatcher.cpp
     src/SettingsBackup.cpp
@@ -77,9 +80,10 @@ target_compile_definitions(minflyout PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEA
 # comctl32: list view and tooltip of the About dialog.
 # dbghelp: symbols for the call stack column of the log.
 # d2d1, dwrite, dwmapi: the settings window (Direct2D drawing, Mica backdrop).
-# All three ship with Windows; nothing is redistributed.
+# winhttp, bcrypt: the update from GitHub (HTTPS, SHA-256).
+# All of them ship with Windows; nothing is redistributed.
 target_link_libraries(minflyout PRIVATE user32 gdi32 shell32 advapi32 ole32 uuid comctl32 dbghelp
-                                        d2d1 dwrite dwmapi)
+                                        d2d1 dwrite dwmapi winhttp bcrypt)
 add_dependencies(minflyout version)
 
 if(MSVC)
@@ -170,6 +174,23 @@ else()
 endif()
 
 add_test(NAME jsonedit COMMAND jsonedit_tests)
+
+# What the updater reads: GitHub's answer, versions, the ZIP. Same arrangement.
+add_executable(update_tests
+    tests/UpdateTest.cpp
+    src/GitHubRelease.cpp
+    src/Unzip.cpp
+    src/Json.cpp
+)
+target_include_directories(update_tests PRIVATE src)
+target_compile_definitions(update_tests PRIVATE UNICODE _UNICODE)
+if(MSVC)
+    target_compile_options(update_tests PRIVATE /W4 /permissive- /utf-8)
+else()
+    target_compile_options(update_tests PRIVATE -Wall -Wextra)
+endif()
+
+add_test(NAME update COMMAND update_tests)
 
 # ---------------------------------------------------------------------------
 # Documentation:  cmake --build build --target docs

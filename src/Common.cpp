@@ -153,4 +153,22 @@ bool SystemUsesDarkTheme() {
     return value == 0;
 }
 
+void CentreOnPointerScreen(HWND dialog) {
+    POINT pt{};
+    ::GetCursorPos(&pt);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (!::GetMonitorInfoW(::MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mi)) return;
+
+    RECT r{};
+    ::GetWindowRect(dialog, &r);
+    const int w = r.right - r.left;
+    const int h = r.bottom - r.top;
+    const RECT& work = mi.rcWork;
+    ::SetWindowPos(dialog, nullptr,
+                   work.left + std::max(0L, ((work.right - work.left) - w) / 2),
+                   work.top + std::max(0L, ((work.bottom - work.top) - h) / 2), 0, 0,
+                   SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
 }  // namespace mfly

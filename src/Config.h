@@ -208,6 +208,7 @@ struct Config {
     bool useWorkArea = true;             ///< Base percentages on the work area (instead of the full monitor).
     bool logToFile = false;              ///< Also write the debug log to \c %APPDATA%\\MinFlyout\\MinFlyout.exe-Debug.log.
     bool watchConfig = true;             ///< Reload automatically as soon as the file is saved.
+    bool checkForUpdates = true;         ///< Ask GitHub for a newer release now and then, see Updater.h.
     bool showAllMonitors = true;         ///< Offer every monitor, not just the one the window is on.
 
     /**

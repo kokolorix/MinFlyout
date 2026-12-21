@@ -5,6 +5,7 @@
  */
 #include "AppController.h"
 #include "Log.h"
+#include "Updater.h"
 
 namespace {
 
@@ -31,12 +32,17 @@ void EnableDpiAwareness() {
  * Enables DPI awareness, uses a named mutex to make sure only a single
  * instance runs, and hands off to \ref mfly::AppController.
  *
+ * With \c --updated \<pid\> (see Updater.h) it first waits for the process it
+ * replaces to end.
+ *
  * \param instance Module instance.
  * \return Process exit code.
  */
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     mfly::log::NameCurrentThread(L"UI");
     EnableDpiAwareness();
+    // Started by an update: wait until the old process has ended and released the mutex.
+    mfly::updater::HandleStartup();
 
     HANDLE single = ::CreateMutexW(nullptr, TRUE, L"Local\\MinFlyout.SingleInstance");
     if (!single || ::GetLastError() == ERROR_ALREADY_EXISTS) {

@@ -8,6 +8,10 @@
     <Project Path="docs/docs.vcxproj" Id="afbf5b34-2c7a-4309-adbf-e76220251712">
       <Build Project="false" />
     </Project>
+    <!-- GitHub release: built on request only, see release/Release.vcxproj. -->
+    <Project Path="release/Release.vcxproj" Id="c4d1e6a2-7b35-4f0e-9a18-5e2d7c903b64">
+      <Build Project="false" />
+    </Project>
   </Folder>
   <Project Path="minflyout.vcxproj" Id="95d14441-17ba-46d6-8821-d05a934b7308" />
 </Solution>
