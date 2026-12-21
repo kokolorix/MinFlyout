@@ -8,6 +8,8 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Tools", "Tools", "{7128E6E8
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "docs", "docs\docs.vcxproj", "{AFBF5B34-2C7A-4309-ADBF-E76220251712}"
 EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "Release", "release\Release.vcxproj", "{C4D1E6A2-7B35-4F0E-9A18-5E2D7C903B64}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|ARM64 = Debug|ARM64
@@ -28,11 +30,16 @@ Global
 		{AFBF5B34-2C7A-4309-ADBF-E76220251712}.Debug|x64.ActiveCfg = Debug|x64
 		{AFBF5B34-2C7A-4309-ADBF-E76220251712}.Release|ARM64.ActiveCfg = Release|ARM64
 		{AFBF5B34-2C7A-4309-ADBF-E76220251712}.Release|x64.ActiveCfg = Release|x64
+		{C4D1E6A2-7B35-4F0E-9A18-5E2D7C903B64}.Debug|ARM64.ActiveCfg = Debug|ARM64
+		{C4D1E6A2-7B35-4F0E-9A18-5E2D7C903B64}.Debug|x64.ActiveCfg = Debug|x64
+		{C4D1E6A2-7B35-4F0E-9A18-5E2D7C903B64}.Release|ARM64.ActiveCfg = Release|ARM64
+		{C4D1E6A2-7B35-4F0E-9A18-5E2D7C903B64}.Release|x64.ActiveCfg = Release|x64
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
 	EndGlobalSection
 	GlobalSection(NestedProjects) = preSolution
+		{C4D1E6A2-7B35-4F0E-9A18-5E2D7C903B64} = {7128E6E8-3C27-458B-9655-BA0E4C9B49DF}
 		{AFBF5B34-2C7A-4309-ADBF-E76220251712} = {7128E6E8-3C27-458B-9655-BA0E4C9B49DF}
 	EndGlobalSection
 	GlobalSection(ExtensibilityGlobals) = postSolution

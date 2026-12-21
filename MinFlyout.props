@@ -38,8 +38,9 @@
       <!-- ole32/uuid: SHGetKnownFolderPath and FOLDERID_RoamingAppData.
            comctl32: list view and tooltip of the About dialog.
            dbghelp: symbols for the call stack column of the log.
+           winhttp, bcrypt: update from GitHub (HTTPS, SHA-256).
            DPI and DWM functions are resolved by the code at run time. -->
-      <AdditionalDependencies>user32.lib;gdi32.lib;shell32.lib;advapi32.lib;ole32.lib;uuid.lib;comctl32.lib;dbghelp.lib;d2d1.lib;dwrite.lib;dwmapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>user32.lib;gdi32.lib;shell32.lib;advapi32.lib;ole32.lib;uuid.lib;comctl32.lib;dbghelp.lib;d2d1.lib;dwrite.lib;dwmapi.lib;winhttp.lib;bcrypt.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
 

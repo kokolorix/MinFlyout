@@ -84,6 +84,11 @@ constexpr const char* kTemplate =
     "  // %APPDATA% lives on a network share that reports no changes.\n"
     "  \"watchConfig\": true,\n"
     "\n"
+    "  // Ask GitHub a minute after the start and then every six hours whether a\n"
+    "  // newer release is out, and offer it at the tray icon. Nothing is installed\n"
+    "  // without being asked; \"Check for updates...\" in the tray menu works either way.\n"
+    "  \"checkForUpdates\": true,\n"
+    "\n"
     "  // Layouts. Each layout is drawn as a miniature of the monitor, each of its\n"
     "  // zones as a tile inside it. Clicking a tile moves the window to that zone\n"
     "  // on that monitor.\n"
@@ -650,6 +655,7 @@ bool ConfigStore::ParseInto(const std::wstring& text, Config& out) {
     out.useWorkArea = root.boolean(L"useWorkArea", true);
     out.logToFile = root.boolean(L"logToFile", false);
     out.watchConfig = root.boolean(L"watchConfig", true);
+    out.checkForUpdates = root.boolean(L"checkForUpdates", true);
     out.traceDetection = root.boolean(L"traceDetection", false);
 
     out.showAllMonitors = root.boolean(L"showAllMonitors", true);

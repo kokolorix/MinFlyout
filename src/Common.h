@@ -52,6 +52,14 @@ enum : UINT {
     WM_MFLY_SETTINGS  = WM_APP + 15, ///< The settings window wrote the configuration file.
 };
 
+/**
+ * \brief \c WM_COMMAND of the controller that opens the update dialog (Updater.h).
+ *
+ * Shared, because the settings window sends it as well; the other menu commands
+ * are private to AppController.cpp.
+ */
+constexpr UINT kCmdUpdates = 115;
+
 /** \name Modifier keys of a mouse event
  *
  *  The low-level hook records which modifiers were held when a button went
@@ -330,5 +338,16 @@ int TitleBarHeight(UINT dpi);
  * \return \c true for dark mode.
  */
 bool SystemUsesDarkTheme();
+
+/**
+ * \brief Puts the dialog in the middle of the screen the pointer is on.
+ *
+ * The owner is our invisible message window in the corner of the primary
+ * screen, and centring on it would put the dialog wherever that happens to be
+ * rather than where the user just clicked the tray icon.
+ *
+ * \param dialog The dialog.
+ */
+void CentreOnPointerScreen(HWND dialog);
 
 }  // namespace mfly

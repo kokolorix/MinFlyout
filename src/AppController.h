@@ -566,6 +566,9 @@ private:
      */
     void ShowTrayBalloon(const wchar_t* title, const std::wstring& text, bool error) const;
 
+    /// Announces a newer release; a click on the balloon opens the update dialog.
+    void ShowUpdateBalloon();
+
     /**
      * \brief Turns the detection off or back on.
      * \param paused \c true suspends the detection.
@@ -626,6 +629,7 @@ private:
     POINT        lastProbePt_{-32000, -32000};  ///< Position of the last probe.
 
     ProbeMode probeMode_ = ProbeMode::Auto;  ///< Resolved Config::buttonDetection.
+    mutable bool updateBalloon_ = false; ///< The balloon showing is the one of \ref ShowUpdateBalloon.
     bool hotkeyOk_ = false;             ///< Ctrl+Alt+F12 could be registered.
     bool hotkeyZoneOk_ = false;         ///< Ctrl+Alt+F11 could be registered.
 

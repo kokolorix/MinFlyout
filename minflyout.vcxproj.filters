@@ -27,6 +27,15 @@
     <ClCompile Include="src\AppController.cpp">
       <Filter>App</Filter>
     </ClCompile>
+    <ClCompile Include="src\GitHubRelease.cpp">
+      <Filter>App</Filter>
+    </ClCompile>
+    <ClCompile Include="src\Unzip.cpp">
+      <Filter>App</Filter>
+    </ClCompile>
+    <ClCompile Include="src\Updater.cpp">
+      <Filter>App</Filter>
+    </ClCompile>
     <ClCompile Include="src\Common.cpp">
       <Filter>App</Filter>
     </ClCompile>
@@ -176,6 +185,15 @@
     <ClInclude Include="src\MonitorSelector.h">
       <Filter>Configuration</Filter>
     </ClInclude>
+    <ClInclude Include="src\GitHubRelease.h">
+      <Filter>App</Filter>
+    </ClInclude>
+    <ClInclude Include="src\Unzip.h">
+      <Filter>App</Filter>
+    </ClInclude>
+    <ClInclude Include="src\Updater.h">
+      <Filter>App</Filter>
+    </ClInclude>
     <ClInclude Include="src\WindowSizer.h">
       <Filter>Configuration</Filter>
     </ClInclude>
@@ -242,7 +260,9 @@
     <None Include="$(APPDATA)\$(ProjectName)\config.jsonc">
       <Filter>Configuration</Filter>
     </None>
+    <None Include="tools\Deploy.ps1" />
     <None Include="tools\GenerateVersion.ps1" />
+    <None Include="tools\WriteBuildInfo.ps1" />
     <None Include="Version.txt" />
   </ItemGroup>
 </Project>

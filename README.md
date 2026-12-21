@@ -62,6 +62,7 @@ The format is JSONC – comments and trailing commas are allowed:
   "uiScale": 1.0,            // size factor of the flyout, on top of the DPI scaling
   "openHotkey": "Ctrl+Alt+Z", // open the flyout for the active window; "" = off
   "buttonDetection": "auto", // ask the window, compute when it stays silent
+  "checkForUpdates": true,   // look for a newer release on GitHub now and then
 
   "layouts": [
     {
@@ -664,6 +665,33 @@ The window is drawn with Direct2D and DirectWrite, which are part of Windows, so
 WinUI or Windows App SDK dependency and MinGW builds it like the rest. The drop-down lists are
 popup menus, dark in dark mode through the same mechanism as the tray menu.
 
+## Updates
+
+MinFlyout asks GitHub for the [latest release](https://github.com/kokolorix/MinFlyout/releases/latest)
+a minute after the start and then every six hours (off with `checkForUpdates`, or in the
+settings under *Advanced → Updates*). A release is newer when the version in its tag
+(`Version1.0.0.80`) is larger than the running one. It is announced once with a balloon at the
+tray icon, and the tray menu entry becomes *Update to 1.0.0.80...*. Nothing is installed without
+being asked.
+
+*Check for updates...* (tray menu, or *Check now* in the settings) opens the update dialog and
+checks right away. There:
+
+- **Update and restart** downloads the ZIP of the release for the running platform
+  (`MinFlyout.Version.<version>.x64.zip` or `...ARM64.zip`), checks it against the SHA-256
+  GitHub publishes for the asset, and takes every file of its platform folder: `MinFlyout.exe`,
+  `MinFlyout.pdb` and `MinFlyout.version.json`. The executable must match the marker (size,
+  SHA-256, link time) and the processor of the running build. Each file is written next to
+  the running one as `<name>.new`; the running one is renamed to `<name>.old` and the new one
+  takes its name. MinFlyout then starts the new executable and ends the regular way, bringing
+  back stashed windows; the new one waits for the old process and deletes the `.old` files.
+- **Release page** opens the release in the browser, for the release notes or to download the
+  ZIP by hand - for example when MinFlyout runs from a folder it cannot write to.
+
+A release therefore needs one ZIP per platform whose name ends in `.<platform>.zip` and which
+holds a folder of that name (`x64/`, `ARM64/`) with the files of the Release build. The
+[`Release` project](#publishing-a-release) makes them.
+
 ## Structure
 
 | File | Content |
@@ -688,6 +716,9 @@ popup menus, dark in dark mode through the same mechanism as the tray menu.
 | `src/Hotkey.*` | `"Ctrl+Alt+Z"` to modifier mask and key code and back; free of Windows dependencies |
 | `src/ConfigWatcher.*` | watches the folder, debounces, posts one message per save |
 | `src/SettingsBackup.*` | the settings share and the Beyond Compare lookup, probed off the UI thread |
+| `src/Updater.*` | update from the latest GitHub release: check, dialog, download, swap, restart |
+| `src/GitHubRelease.*` | GitHub's answer, version comparison, the ZIP for a platform; free of Windows dependencies |
+| `src/Unzip.*` | small ZIP reader for the update; free of Windows dependencies |
 | `src/Json.*` | JSONC parser (comments, trailing commas), no third-party library |
 | `src/Log.*` | `WRITE_*_LOG` macros, debugger output and optional log file |
 | `src/Monitors.*` | enumerates the monitors shown in the flyout |
@@ -699,6 +730,8 @@ popup menus, dark in dark mode through the same mechanism as the tray menu.
 | `tests/GeometryTest.cpp` | 57 checks for the caption button arithmetic |
 | `tests/OverlayGeometryTest.cpp` | 31 checks for the overlay arithmetic |
 | `tests/JsonEditTest.cpp` | 48 checks for the in-place JSONC edits and the layout editor arithmetic |
+| `tests/UpdateTest.cpp` | 38 checks for GitHub's answer, versions and the ZIP reader |
+| `release/` | helper project `Release.vcxproj` and the release notes |
 | `docs/` | Doxygen main page, module groups, helper project `docs.vcxproj` |
 | `res/` | application icon (`minflyout.ico`, `icon.svg`), resource file, manifest |
 | `tools/build_icon.py` | generates the `.ico` from code – change motif or color here |
@@ -813,11 +846,17 @@ overload — for the *Testing* tab, so the parser can be checked without running
 * Projects: `minflyout` (EXE), `json_tests` (the unit tests for the JSONC parser and the
   monitor selectors and the caption
   geometry, run immediately after building; a failing test breaks the build) and
-  `docs` (generates the Doxygen documentation; deliberately not part of the default build).
+  `docs` (generates the Doxygen documentation; deliberately not part of the default build)
+  and `Release` (publishes a GitHub release, see [below](#publishing-a-release); likewise
+  built on request only).
 * Platforms: `x64` and `ARM64`, each Debug/Release.
 * Output: `build\<platform>\<configuration>\minflyout.exe`.
 * Release deploys to `P:\Sachen\SW\Tools\MinFlyout\<platform>` when that folder exists
-  (pCloud): a running MinFlyout is ended first, then the EXE is copied there.
+  (pCloud), see `tools\Deploy.ps1`: a MinFlyout running from there is asked to end first (through
+  `sudo` if it is elevated), then EXE, PDB and `MinFlyout.version.json` are copied.
+* `MinFlyout.version.json`, written by `tools\WriteBuildInfo.ps1` after a Release build, describes
+  the EXE next to it (version, commit, link time, size, SHA-256); the updater checks a download
+  against it.
 * Release links the **static CRT** (`/MT`), so the EXE runs without the VC redist.
 * Shared settings live in `MinFlyout.props` – change them there, not in the individual
   projects. `/utf-8` is not optional: the sources contain UTF-8 literals.
@@ -830,6 +869,20 @@ the About dialog (tray menu) all read it; `Version.doxyfile` puts the same into 
 the Doxygen documentation. Both files are generated and ignored by git; the script only
 rewrites a file when something changed. In Visual Studio it is the pre-build
 event, in CMake the `version` target.
+
+### Publishing a release
+
+1. Write `release\ReleaseNotes.md`, commit and push.
+2. Right click the project `Release` > *Build* (or `msbuild release\Release.vcxproj`).
+
+It builds x64 and ARM64 in Release, then `tools\PublishRelease.ps1` packs each into
+`MinFlyout.Version.<version>.<platform>.zip`, creates the tag `Version<version>` on that commit
+and the release with the notes as its text. A dirty working tree, a commit that is not on GitHub
+yet or an existing tag stops it. It needs the [GitHub CLI](https://cli.github.com), signed in
+with `gh auth login`. `msbuild release\Release.vcxproj -p:ReleaseDraft=true` creates a draft
+instead, which the updater does not see until it is published.
+
+### CMake and MinGW
 
 **CMake** (alternative, same sources):
 
@@ -895,7 +948,8 @@ and dependency graphs.
   the menu). Right click opens the menu: *Paused*, *Restore all stashed windows*,
   *Settings...*, *Open configuration*, *Reload configuration*, *Copy zone of the active window*,
   *Open flyout for the active window*,
-  *Open diagnosis file*, *About MinFlyout*, *Exit* — plus *Back up configuration* and *Compare with the
+  *Open diagnosis file*, *Check for updates* (*Update to ...* when a newer release is out),
+  *About MinFlyout*, *Exit* — plus *Back up configuration* and *Compare with the
   backup in Beyond Compare* where the settings share and the comparer are there, see
   [Carrying the configuration between machines](#carrying-the-configuration-between-machines).
 
